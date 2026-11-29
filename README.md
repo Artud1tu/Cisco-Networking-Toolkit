@@ -1,6 +1,6 @@
-# Cisco ACL Generator
+# Cisco Networking Toolkit
 
-A browser-based tool for generating IPv4 extended access control list (ACL) commands for Cisco ASA and Cisco IOS / IOS XE. Build a rule using the form, then copy the generated configuration.
+A browser-based toolkit for generating IPv4 extended access control list (ACL) commands for Cisco ASA and Cisco IOS / IOS XE and calculating IPv4 subnets. Build a rule using the ACL Generator form, then copy the generated configuration, or switch to the Subnet Calculator to inspect a network.
 
 The application is designed as a single, offline HTML file with embedded CSS and JavaScript. It does not require a backend, package installation, or an external AI service.
 
@@ -8,6 +8,8 @@ The application is designed as a single, offline HTML file with embedded CSS and
 
 - Generate extended ACL syntax for Cisco ASA and Cisco IOS / IOS XE.
 - Build rules using dedicated action, protocol, address, and port fields.
+- Add or remove rule rows and generate multiple entries in order under one ACL name.
+- Read an automatically updated description of the traffic each rule permits or denies.
 - Choose permit or deny actions and TCP, UDP, ICMP, or IP protocols.
 - Accept `any`, individual IPv4 addresses, and CIDR network addresses.
 - Convert CIDR prefixes into ASA subnet masks or IOS wildcard masks.
@@ -20,19 +22,33 @@ The application is designed as a single, offline HTML file with embedded CSS and
 ## Getting started
 
 1. Download or clone the repository.
-2. Open `aclgenerator.html` directly in a modern browser.
-3. Select **Cisco ASA firewall** or **Cisco IOS / IOS XE**.
+2. Open [toolkit.html](toolkit.html) directly in a modern browser with JavaScript enabled.
+3. In the **ACL Generator** tab, select **Cisco ASA firewall** or **Cisco IOS / IOS XE**.
 4. Enter an ACL name.
-5. Enter the traffic details. Optionally enter an interface and direction.
-6. Review the generated commands and select **Copy commands**.
+5. Enter the traffic details. Select **Add rule** for each additional entry. Optionally enter an interface and direction.
+6. Review each **Rule description** and the generated commands, then select **Copy commands**.
 
 Configuration updates automatically as inputs change. Invalid inputs clear the output and display a validation message.
 
+Use the tabs to switch tools. When a tab has keyboard focus, **Left Arrow** or **Right Arrow** switches tools; **Home** selects ACL Generator and **End** selects Subnet Calculator. Node.js is only needed for the regression checks, not for running the application.
+
 ## Manual rules
+
+Select **Add rule** to append a new editable row. New rows default to `permit tcp` with `any` source and destination and blank ports. Each row has its own protocol and service suggestions. Use **Remove rule** to delete an entry; at least one row remains.
+
+Each row includes a read-only **Rule description** that updates automatically with its action, protocol, source and destination addresses, and applicable ports or ranges. Known ports include common service names, such as HTTP for TCP port 80; these names are hints rather than application detection. For example, the initial rule explains that, when it is the first matching entry, it allows TCP traffic from any IPv4 address and source port to host `203.0.113.10` on destination port `80` (HTTP). Invalid rows show a validation message in place of their description. Descriptions are explanatory text in the form and are not added to the copied Cisco commands.
+
+Earlier matching entries take precedence. Descriptions explain individual rules; they do not analyze overlaps, existing device rules, or whether other device settings will allow end-to-end connectivity.
+
+Entries are generated from top to bottom using the shared device and ACL name. ASA output repeats the `access-list` command for each entry; IOS / IOS XE output places all entries in one `ip access-list extended` block. Optional interface attachment commands appear once after the entries. If any row is invalid, all output is cleared and the validation message identifies the rule number. Switching tools preserves the rows, but reloading or closing the page discards them.
 
 Select the action and protocol, then enter the source and destination addresses. For TCP or UDP, leave a port blank for any port, enter a number from `0` to `65535`, or enter an ascending range such as `8000-8100`. Service menus populate numeric port values.
 
 Addresses must be `any`, a single IPv4 address, or a CIDR subnet. Use the network address for a subnet: `192.168.10.192/26` is valid, while `192.168.10.193/26` produces a correction message. Ports do not apply to ICMP or IP rules.
+
+ACL names must start with a letter, contain only letters, digits, underscores, or hyphens, and be at most 64 characters long. Interface names must start with a letter and may also contain digits, underscores, periods, slashes, or hyphens. For ASA, enter the interface's `nameif` value, such as `outside`; for IOS / IOS XE, enter an interface name such as `Gi0/0/0`.
+
+If **Copy commands** cannot access the clipboard, the tool selects the output for manual copying with **Ctrl+C** or **Command+C**.
 
 ## Subnet calculator
 
@@ -69,7 +85,7 @@ Leave the interface field blank to generate ACL commands without attachment comm
 ## Scope and limitations
 
 - IPv4 extended ACL generation only; IPv6 and standard ACLs are not implemented.
-- The form generates one rule at a time; the page does not maintain a saved rule list.
+- Rule rows exist only in the current page session; saving, importing, and reordering rows are not implemented.
 - The tool does not configure NAT, routing, DHCP relay, or device connectivity.
 - Generated commands require review against the target device and its existing configuration.
 
@@ -80,8 +96,8 @@ Leave the interface field blank to generate ACL commands without attachment comm
 | `README.md` | Project overview, usage, examples, and known limitations. |
 | `.gitignore` | Excludes local `AGENTS.md` instruction files from version control. |
 | `LICENSE` | MIT license. |
-| `aclgenerator.html` | Standalone application with embedded styles and JavaScript. |
-| `tests/generator.cjs` | Regression checks for ACL output, subnet calculations, validation, and tab navigation. |
+| `toolkit.html` | Standalone ACL generator and subnet calculator with embedded styles and JavaScript. |
+| `tests/generator.cjs` | Regression checks for single and multiple ACL entries, row addition/removal, subnet calculations, validation, and tab navigation. |
 
 ## Development and documentation
 
@@ -91,8 +107,12 @@ The application has no build step. After changing the HTML, open it in a browser
 node tests/generator.cjs
 ```
 
+The checks execute the embedded script using a simulated DOM; browser layout and clipboard behavior require manual verification.
+
 For every update, review this README and revise it whenever behavior, features, setup, examples, files, or limitations change. Keep examples consistent with the implementation.
 
 ## License
 
 Licensed under the [MIT License](LICENSE). Copyright (c) 2026 Artud1tu.
+
+The application footer credits creator [Artud1tu](https://github.com/Artud1tu) and includes an expandable copy of the full MIT License, available offline within the HTML file.

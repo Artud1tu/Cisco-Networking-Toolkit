@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Offline Cisco ACL Generator</title>
+<title>Cisco Networking Toolkit</title>
 <style>
   :root { color-scheme:light; font:16px/1.45 system-ui,sans-serif; color:#18323b; background:#eef3f4 }
   * { box-sizing:border-box }
@@ -11,6 +11,8 @@
   main { background:white; padding:clamp(16px,4vw,32px); border-radius:14px; border-top:6px solid #087668 }
   h1 { margin:0 0 12px; font-size:clamp(24px,5vw,34px) }
   h2 { font-size:19px; margin:22px 0 8px }
+  .rule { border:1px solid #ccd9db; border-radius:8px; padding:12px; margin:12px 0; min-width:0 }
+  .rule legend { font-weight:650; padding:0 6px }
   .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(205px,1fr)); gap:12px }
   label { display:block; font-weight:650; margin:8px 0 }
   input,select,textarea,button { font:inherit }
@@ -28,13 +30,18 @@
   .results div { background:#eef5f4; border-radius:6px; padding:12px; min-width:0 }
   dt { color:#405a62; font-size:14px }
   dd { margin:4px 0 0; font:600 16px/1.5 monospace; overflow-wrap:anywhere }
+  footer { margin:24px 0 0; padding:16px 0; border-top:1px solid #ccd9db; color:#405a62; font-size:14px }
+  footer p { margin:0 0 8px }
+  footer a { color:#075a50; text-underline-offset:3px }
+  footer summary { cursor:pointer; color:#075a50 }
+  footer pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; background:white; border-radius:6px; padding:16px }
   [hidden] { display:none!important }
 </style>
 </head>
 
 <body>
 <main>
-  <h1>Offline Cisco ACL Generator</h1>
+  <h1>Cisco Networking Toolkit</h1>
   <div class="tabs" role="tablist" aria-label="Network tools">
     <button type="button" id="aclTab" role="tab" aria-selected="true" aria-controls="aclPanel">ACL Generator</button>
     <button type="button" id="subnetTab" role="tab" aria-selected="false" aria-controls="subnetPanel" tabindex="-1">Subnet Calculator</button>
@@ -51,7 +58,11 @@
   </div>
 
   <section id="manual">
-    <h2>Manual rule</h2>
+    <h2>Access-list rules</h2>
+    <p>Rules are generated in the order shown. All rows use the device, ACL name, and interface attachment selected here.</p>
+    <div id="ruleRows">
+    <fieldset class="rule" id="ruleRow">
+    <legend id="ruleLabel">Rule 1</legend>
     <div class="grid">
       <label>Action <select id="action"><option>permit</option><option>deny</option></select></label>
       <label>Protocol <select id="proto"><option>tcp</option><option>udp</option><option>icmp</option><option>ip</option></select></label>
@@ -67,8 +78,14 @@
       </div>
     </div>
     <datalist id="services"></datalist>
+    <label>Rule description <textarea id="ruleDescription" rows="3" readonly></textarea></label>
+    <div class="buttons"><button type="button" id="removeRule" disabled>Remove rule</button></div>
+    </fieldset>
+    </div>
+    <div class="buttons"><button type="button" id="addRule">Add rule</button></div>
     <small>Addresses accept any, a single IPv4 address, or a CIDR subnet.
       Leave a port blank for any, enter one number, or enter a range such as 8000-8100.</small>
+    <p>Descriptions explain each entry's match and action. Earlier matching rules take precedence. Common service names are port hints; they do not verify which application uses that port.</p>
   </section>
 
   <h2>Interface attachment</h2>
@@ -108,6 +125,35 @@
     <small>For /31, both addresses are treated as usable point-to-point endpoints. A /32 represents one host. Neither has a broadcast address. Counts describe subnet capacity and do not subtract special-purpose or reserved addresses.</small>
   </section>
 </main>
+
+<footer>
+  <p>Created by <a href="https://github.com/Artud1tu">Artud1tu</a> &middot; Copyright &copy; 2026 Artud1tu.</p>
+  <p>Licensed under the MIT License.</p>
+  <details>
+    <summary>Read the MIT License</summary>
+    <pre>MIT License
+
+Copyright (c) 2026 Artud1tu
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.</pre>
+  </details>
+</footer>
 
 <script>
 'use strict';
@@ -238,27 +284,121 @@ toolTabs.forEach((id,index) => {
 get('subnetIp').addEventListener('input',renderSubnet);
 get('subnetMask').addEventListener('input',renderSubnet);
 
-function manualPolicy() {
-  const proto = value('proto');
+const ruleFieldIds = ['action','proto','src','dst','sp','dp','spPick','dpPick','services','ruleLabel','removeRule','ruleDescription'];
+const ruleTemplate = get('ruleRow').cloneNode(true);
+const ruleRows = [];
+let nextRuleId = 1;
+
+function updateRuleLabels() {
+  ruleRows.forEach((row,index) => {
+    row.fields.ruleLabel.textContent = `Rule ${index+1}`;
+    row.fields.removeRule.disabled = ruleRows.length === 1;
+    row.fields.removeRule.setAttribute('aria-label',`Remove rule ${index+1}`);
+  });
+}
+
+function registerRule(element, fields) {
+  const row = {element,fields};
+  ruleRows.push(row);
+  fields.proto.addEventListener('change',() => refreshSuggestions(row));
+  for (const id of ['sp','dp']) {
+    fields[id+'Pick'].addEventListener('change',event => {
+      const selection = event.target.value;
+      if (selection) fields[id].value = selection === 'any' ? '' : selection;
+      event.target.value = '';
+      render();
+    });
+  }
+  fields.removeRule.addEventListener('click',() => {
+    if (ruleRows.length === 1) return;
+    const index = ruleRows.indexOf(row);
+    ruleRows.splice(index,1);
+    element.remove();
+    updateRuleLabels();
+    render();
+    (ruleRows[index] || ruleRows[index-1]).fields.action.focus();
+  });
+  refreshSuggestions(row);
+  updateRuleLabels();
+  return row;
+}
+
+registerRule(get('ruleRow'),Object.fromEntries(ruleFieldIds.map(id => [id,get(id)])));
+get('addRule').addEventListener('click',() => {
+  const element = ruleTemplate.cloneNode(true);
+  const suffix = '-' + ++nextRuleId;
+  element.id = 'ruleRow' + suffix;
+  const fields = Object.fromEntries(ruleFieldIds.map(id => {
+    const field = element.querySelector('#' + id);
+    field.id = id + suffix;
+    return [id,field];
+  }));
+  for (const id of ['sp','dp']) fields[id].setAttribute('list',fields.services.id);
+  // New entries start with any addresses and ports, ready for a new policy.
+  fields.src.value = 'any';
+  fields.dst.value = 'any';
+  fields.sp.value = '';
+  fields.dp.value = '';
+  get('ruleRows').append(element);
+  registerRule(element,fields);
+  render();
+  fields.action.focus();
+});
+
+function describeAddress(raw) {
+  const normalized = address(raw,true);
+  if (normalized === 'any') return 'any IPv4 address';
+  if (normalized.startsWith('host ')) return normalized;
+  return `subnet ${normalized.split(' ')[0]}/${Number(raw.split('/')[1])}`;
+}
+
+function describePort(raw, proto, side) {
+  const parts = port(raw).trim().split(' ');
+  if (!raw) return `any ${side} port`;
+  if (parts[0] === 'range') return `${side} ports ${parts[1]} through ${parts[2]}`;
+  const service = services[proto]?.[parts[1]];
+  return `${side} port ${parts[1]}${service ? ' (' + service + ')' : ''}`;
+}
+
+function buildRule(row, asa) {
+  const field = id => row.fields[id].value.trim();
+  const proto = field('proto');
   const hasPorts = proto === 'tcp' || proto === 'udp';
-  return {
-    rules:[[value('action'),proto,value('src'),hasPorts ? value('sp') : '',
-      value('dst'),hasPorts ? value('dp') : '']],
-    note:'Manual IPv4 rule.'
-  };
+  const source = address(field('src'),asa), destination = address(field('dst'),asa);
+  const sourcePort = port(hasPorts ? field('sp') : '');
+  const destinationPort = port(hasPorts ? field('dp') : '');
+  const entry = `${field('action')} ${proto} ${source}${sourcePort} ${destination}${destinationPort}`;
+  const traffic = proto === 'ip' ? 'IPv4 traffic (all IP protocols)' : `${proto.toUpperCase()} traffic`;
+  const from = describeAddress(field('src')) + (hasPorts ? ` using ${describePort(field('sp'),proto,'source')}` : '');
+  const to = describeAddress(field('dst')) + (hasPorts ? ` on ${describePort(field('dp'),proto,'destination')}` : '');
+  const action = field('action') === 'permit' ? 'allow' : 'block';
+  return {entry,description:`When this entry is the first match, ${action} ${traffic} from ${from} to ${to}.`};
 }
 
 function render() {
   const asa = value('platform') === 'asa';
   get('iface').placeholder = asa ? 'ASA nameif, e.g. campus' : 'IOS interface, e.g. Gi0/0/0';
-  document.querySelectorAll('.ports').forEach(x => x.hidden = !services[value('proto')]);
+  ruleRows.forEach(row => row.element.querySelectorAll('.ports').forEach(
+    x => x.hidden = !services[row.fields.proto.value]));
+  // Refresh every row, including those after an invalid row, to avoid stale explanations.
+  let ruleError;
+  const entries = ruleRows.map((row,index) => {
+    try {
+      const rule = buildRule(row,asa);
+      row.fields.ruleDescription.value = rule.description;
+      return rule.entry;
+    } catch (error) {
+      const message = `Rule ${index+1}: ${error.message}`;
+      row.fields.ruleDescription.value = 'Cannot describe this rule. ' + message;
+      if (!ruleError) ruleError = Error(message);
+      return '';
+    }
+  });
   try {
     const acl = value('acl'), iface = value('iface'), dir = value('direction');
     if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(acl)) throw Error('Enter an ACL name beginning with a letter.');
     if (iface && !/^[A-Za-z][A-Za-z0-9_./-]*$/.test(iface)) throw Error('Enter a single interface name.');
-    const policy = manualPolicy();
-    const entries = policy.rules.map(([act,proto,src,sp,dst,dp]) =>
-      `${act} ${proto} ${address(src,asa)}${port(sp)} ${address(dst,asa)}${port(dp)}`);
+    if (ruleError) throw ruleError;
     const lines = asa ? entries.map(rule => `access-list ${acl} extended ${rule}`)
       : [`ip access-list extended ${acl}`, ...entries.map(rule => ' ' + rule),'exit'];
     if (iface) {
@@ -266,7 +406,7 @@ function render() {
       else lines.push(`interface ${iface}`,` ip access-group ${acl} ${dir}`,'exit');
     }
     get('output').value = lines.join('\n');
-    get('summary').textContent = policy.note;
+    get('summary').textContent = `${entries.length} IPv4 rule${entries.length === 1 ? '' : 's'}.`;
     get('copy').disabled = false;
   } catch (e) {
     get('output').value = '';
@@ -275,27 +415,18 @@ function render() {
   }
 }
 
-function refreshSuggestions() {
-  const entries = Object.entries(services[value('proto')] || {});
-  const list = get('services');
+function refreshSuggestions(row) {
+  const entries = Object.entries(services[row.fields.proto.value] || {});
+  const list = row.fields.services;
   list.replaceChildren();
   for (const [n,desc] of entries) list.append(new Option(`${n} – ${desc}`,n));
   for (const id of ['sp','dp']) {
-    const menu = get(id+'Pick');
+    const menu = row.fields[id+'Pick'];
     menu.replaceChildren(new Option('Select a service…',''),new Option('Any port','any'));
     for (const [n,desc] of entries) menu.add(new Option(`${n} – ${desc}`,n));
   }
 }
 
-for (const id of ['sp','dp']) {
-  get(id+'Pick').addEventListener('change',event => {
-    const selection = event.target.value;
-    if (selection) get(id).value = selection === 'any' ? '' : selection;
-    event.target.value = '';
-    render();
-  });
-}
-get('proto').addEventListener('change',refreshSuggestions);
 get('copy').addEventListener('click',async () => {
   const out = get('output');
   try {
@@ -309,7 +440,6 @@ get('copy').addEventListener('click',async () => {
 });
 document.addEventListener('input',render);
 document.addEventListener('change',render);
-refreshSuggestions();
 render();
 renderSubnet();
 </script>

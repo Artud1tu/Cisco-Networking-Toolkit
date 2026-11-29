@@ -3,11 +3,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const html = fs.readFileSync(path.join(__dirname, '..', 'aclgenerator.html'), 'utf8');
+const html = fs.readFileSync(path.join(__dirname, '..', 'toolkit.html'), 'utf8');
 const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
 const fields = {};
 const element = (value = '') => ({
-  value, listeners:{},
+  value, listeners:{}, items:[],
   attributes:{},
   setAttribute(name,value) { this.attributes[name] = value; },
   focus() { this.focused = true; },
@@ -20,6 +20,7 @@ for (const match of html.matchAll(/<(\w+)\b([^>]*\bid="([^"]+)"[^>]*)>/g)) {
   const [,tag,attributes,id] = match;
   const value = attributes.match(/\bvalue="([^"]*)"/)?.[1] ?? '';
   fields[id] = element(value);
+  fields[id].id = id;
   if (tag === 'select') {
     const content = html.slice(match.index + match[0].length).split('</select>')[0];
     const first = content.match(/<option(?: value="([^"]*)")?>([^<]*)<\/option>/);
@@ -27,6 +28,26 @@ for (const match of html.matchAll(/<(\w+)\b([^>]*\bid="([^"]+)"[^>]*)>/g)) {
   }
 }
 const ports = [{},{}];
+// Model row cloning and removal while retaining independent fields and listeners.
+const rowFieldIds = ['action','proto','src','dst','sp','dp','spPick','dpPick','services','ruleLabel','removeRule','ruleDescription'];
+function attachRowMethods(row, children, rowPorts) {
+  row.querySelector = selector => Object.values(children).find(field => '#' + field.id === selector);
+  row.querySelectorAll = selector => selector === '.ports' ? rowPorts : [];
+  row.remove = () => {
+    fields.ruleRows.items = fields.ruleRows.items.filter(item => item !== row);
+  };
+  row.cloneNode = () => {
+    const copies = Object.fromEntries(Object.entries(children).map(([id,field]) => {
+      const copy = element(field.value);
+      copy.id = field.id;
+      return [id,copy];
+    }));
+    return attachRowMethods(element(),copies,[{},{}]);
+  };
+  return row;
+}
+attachRowMethods(fields.ruleRow,Object.fromEntries(rowFieldIds.map(id => [id,fields[id]])),ports);
+fields.ruleRows.items = [fields.ruleRow];
 const context = vm.createContext({
   document:{getElementById:id => {
     assert.ok(fields[id], 'Missing DOM element: ' + id);
@@ -38,6 +59,8 @@ const context = vm.createContext({
 vm.runInContext(script,context);
 assert.equal(fields.output.value,'access-list CAMPUS_IN extended permit tcp any host 203.0.113.10 eq 80');
 assert.equal(fields.copy.disabled,false);
+assert.equal(fields.ruleDescription.value,'When this entry is the first match, allow TCP traffic from any IPv4 address using any source port to host 203.0.113.10 on destination port 80 (HTTP).');
+assert.match(html,/<textarea id="ruleDescription"[^>]*readonly/);
 assert.match(html,/<section id="manual">/);
 assert.doesNotMatch(html,/Plain English|id="(?:mode|english|policy|relay|relayRow)"|parsePolicy|parseSinglePolicy|naturalServices|lookupService/);
 
@@ -45,6 +68,7 @@ fields.acl.value = 'TEST'; fields.src.value = '192.168.10.0/24';
 fields.dst.value = '10.1.1.1'; fields.dp.value = '443'; fields.iface.value = 'outside';
 vm.runInContext('render()',context);
 assert.equal(fields.output.value,'access-list TEST extended permit tcp 192.168.10.0 255.255.255.0 host 10.1.1.1 eq 443\naccess-group TEST in interface outside');
+assert.match(fields.ruleDescription.value,/from subnet 192\.168\.10\.0\/24 using any source port to host 10\.1\.1\.1 on destination port 443 \(HTTPS\)/);
 fields.platform.value = 'ios'; fields.iface.value = 'Gi0/0/0'; fields.direction.value = 'out';
 vm.runInContext('render()',context);
 assert.equal(fields.output.value,'ip access-list extended TEST\n permit tcp 192.168.10.0 0.0.0.255 host 10.1.1.1 eq 443\nexit\ninterface Gi0/0/0\n ip access-group TEST out\nexit');
@@ -53,12 +77,17 @@ fields.sp.value = '67'; fields.dp.value = '8000-8100';
 vm.runInContext('render()',context);
 assert.match(fields.output.value,/deny udp 192\.168\.10\.0 0\.0\.0\.255 eq 67 host 10\.1\.1\.1 range 8000 8100/);
 assert.doesNotMatch(fields.output.value,/interface/);
+assert.match(fields.ruleDescription.value,/block UDP traffic/);
+assert.match(fields.ruleDescription.value,/source port 67 \(DHCP server \/ relay\)/);
+assert.match(fields.ruleDescription.value,/destination ports 8000 through 8100/);
 for (const proto of ['icmp','ip']) {
   fields.proto.value = proto;
   vm.runInContext('render()',context);
   assert.match(fields.output.value,new RegExp('deny '+proto+' '));
   assert.doesNotMatch(fields.output.value,/eq |range /);
   assert.ok(ports.every(item => item.hidden));
+  assert.doesNotMatch(fields.ruleDescription.value,/port/);
+  assert.match(fields.ruleDescription.value,proto === 'ip' ? /IPv4 traffic \(all IP protocols\)/ : /ICMP traffic/);
 }
 fields.proto.value = 'tcp'; fields.sp.value = ''; fields.dp.value = '';
 vm.runInContext('render()',context);
@@ -87,6 +116,78 @@ for (const [id,value] of [
 vm.runInContext('render()',context);
 assert.equal(fields.copy.disabled,false);
 console.log('Manual form initialization, ASA/IOS output, ports, and validation checks passed.');
+
+// Add independent entries, preserve order, and attach the complete ACL once.
+fields.platform.value = 'asa'; fields.iface.value = 'outside'; fields.direction.value = 'in';
+fields.action.value = 'permit'; fields.src.value = 'any'; fields.dst.value = '203.0.113.10';
+fields.proto.value = 'tcp'; fields.sp.value = ''; fields.dp.value = '80';
+fields.addRule.listeners.click();
+const second = fields.ruleRows.items[1];
+const secondField = id => second.querySelector('#' + id + '-2');
+assert.equal(secondField('action').focused,true);
+assert.equal(secondField('src').value,'any');
+assert.equal(secondField('dst').value,'any');
+assert.equal(secondField('dp').value,'');
+assert.equal(secondField('sp').attributes.list,'services-2');
+secondField('action').value = 'deny'; secondField('proto').value = 'udp';
+secondField('proto').listeners.change();
+assert.ok(secondField('dpPick').items.some(item => item.value === '123'));
+assert.ok(!secondField('dpPick').items.some(item => item.value === '22'));
+secondField('dpPick').value = '53';
+secondField('dpPick').listeners.change({target:secondField('dpPick')});
+assert.equal(fields.dp.value,'80');
+assert.match(secondField('ruleDescription').value,/block UDP traffic from any IPv4 address using any source port to any IPv4 address on destination port 53 \(DNS\)/);
+assert.match(fields.ruleDescription.value,/allow TCP traffic/);
+assert.equal(fields.output.value,'access-list TEST extended permit tcp any host 203.0.113.10 eq 80\naccess-list TEST extended deny udp any any eq 53\naccess-group TEST in interface outside');
+fields.platform.value = 'ios'; fields.iface.value = 'Gi0/0/0';
+vm.runInContext('render()',context);
+assert.equal(fields.output.value,'ip access-list extended TEST\n permit tcp any host 203.0.113.10 eq 80\n deny udp any any eq 53\nexit\ninterface Gi0/0/0\n ip access-group TEST in\nexit');
+secondField('dst').value = 'invalid';
+vm.runInContext('render()',context);
+assert.equal(fields.output.value,'');
+assert.equal(fields.copy.disabled,true);
+assert.match(fields.summary.textContent,/Rule 2: Invalid address/);
+assert.match(secondField('ruleDescription').value,/^Cannot describe this rule\. Rule 2: Invalid address/);
+secondField('dst').value = 'any'; secondField('proto').value = 'icmp';
+secondField('dp').value = 'invalid';
+vm.runInContext('render()',context);
+assert.match(fields.output.value,/deny icmp any any/);
+assert.ok(second.querySelectorAll('.ports').every(item => item.hidden));
+assert.ok(ports.every(item => !item.hidden));
+assert.match(secondField('ruleDescription').value,/block ICMP traffic/);
+assert.doesNotMatch(secondField('ruleDescription').value,/port|Cannot describe/);
+fields.addRule.listeners.click();
+const third = fields.ruleRows.items[2];
+assert.equal(third.querySelector('#ruleLabel-3').textContent,'Rule 3');
+// An invalid earlier row must not leave later descriptions stale.
+fields.src.value = 'invalid';
+third.querySelector('#proto-3').value = 'ip';
+third.querySelector('#dst-3').value = '0.0.0.0/0';
+vm.runInContext('render()',context);
+assert.match(fields.ruleDescription.value,/Cannot describe/);
+assert.match(third.querySelector('#ruleDescription-3').value,/allow IPv4 traffic \(all IP protocols\) from any IPv4 address to any IPv4 address/);
+fields.src.value = 'any';
+secondField('removeRule').listeners.click();
+assert.equal(fields.ruleRows.items.length,2);
+assert.equal(third.querySelector('#ruleLabel-3').textContent,'Rule 2');
+assert.equal(third.querySelector('#removeRule-3').attributes['aria-label'],'Remove rule 2');
+assert.doesNotMatch(fields.output.value,/deny icmp/);
+third.querySelector('#removeRule-3').listeners.click();
+assert.equal(fields.ruleRows.items.length,1);
+assert.equal(fields.removeRule.disabled,true);
+fields.removeRule.listeners.click();
+assert.equal(fields.ruleRows.items.length,1);
+assert.equal(fields.copy.disabled,false);
+console.log('Multiple rules, row-specific services and validation, ordering, and removal checks passed.');
+
+const savedRuleValues = Object.fromEntries(['src','dst','sp','dp'].map(id => [id,fields[id].value]));
+fields.src.value = '10.0.0.1/32'; fields.dst.value = '0.0.0.0/0';
+fields.sp.value = '0'; fields.dp.value = '65000';
+vm.runInContext('render()',context);
+assert.match(fields.ruleDescription.value,/from host 10\.0\.0\.1 using source port 0 to any IPv4 address on destination port 65000\./);
+Object.entries(savedRuleValues).forEach(([id,value]) => fields[id].value = value);
+vm.runInContext('render()',context);
+console.log('Rule descriptions, service hints, address and port edge cases, and invalid-row refresh checks passed.');
 
 const subnet = (ip,mask) => JSON.parse(JSON.stringify(vm.runInContext(
   `calculateSubnet(${JSON.stringify(ip)},${JSON.stringify(mask)})`,context)));
