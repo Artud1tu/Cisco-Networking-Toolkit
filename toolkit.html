@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Offline Cisco ACL Generator</title>
+<style>
+  :root { color-scheme:light; font:16px/1.45 system-ui,sans-serif; color:#18323b; background:#eef3f4 }
+  * { box-sizing:border-box }
+  body { max-width:850px; margin:32px auto; padding:0 16px }
+  main { background:white; padding:clamp(16px,4vw,32px); border-radius:14px; border-top:6px solid #087668 }
+  h1 { margin:0 0 12px; font-size:clamp(24px,5vw,34px) }
+  h2 { font-size:19px; margin:22px 0 8px }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(205px,1fr)); gap:12px }
+  label { display:block; font-weight:650; margin:8px 0 }
+  input,select,textarea,button { font:inherit }
+  input,select,textarea { width:100%; padding:9px; border:1px solid #86999d; border-radius:5px; color:#18323b; background:white }
+  textarea { resize:vertical }
+  small,p { color:#405a62 }
+  button { padding:8px 14px; border-radius:5px; cursor:pointer; border:1px solid #087668; color:#075a50; background:white }
+  button.primary { color:white; background:#08695f }
+  .buttons { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0 }
+  #output { background:#102d35; color:#e1fff7; font:14px/1.6 monospace }
+  .tabs { display:flex; flex-wrap:wrap; gap:8px; margin:18px 0; border-bottom:1px solid #ccd9db; padding-bottom:12px }
+  [role="tab"][aria-selected="true"] { background:#08695f; color:white }
+  button:focus-visible { outline:3px solid #d18b00; outline-offset:3px }
+  .results { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; margin:18px 0 }
+  .results div { background:#eef5f4; border-radius:6px; padding:12px; min-width:0 }
+  dt { color:#405a62; font-size:14px }
+  dd { margin:4px 0 0; font:600 16px/1.5 monospace; overflow-wrap:anywhere }
+  [hidden] { display:none!important }
+</style>
+</head>
+
+<body>
+<main>
+  <h1>Offline Cisco ACL Generator</h1>
+  <div class="tabs" role="tablist" aria-label="Network tools">
+    <button type="button" id="aclTab" role="tab" aria-selected="true" aria-controls="aclPanel">ACL Generator</button>
+    <button type="button" id="subnetTab" role="tab" aria-selected="false" aria-controls="subnetPanel" tabindex="-1">Subnet Calculator</button>
+  </div>
+  <section id="aclPanel" role="tabpanel" aria-labelledby="aclTab">
+  <div class="grid">
+    <label>Device
+      <select id="platform">
+        <option value="asa">Cisco ASA firewall</option>
+        <option value="ios">Cisco IOS / IOS XE</option>
+      </select>
+    </label>
+    <label>ACL name <input id="acl" value="CAMPUS_IN"></label>
+  </div>
+
+  <section id="manual">
+    <h2>Manual rule</h2>
+    <div class="grid">
+      <label>Action <select id="action"><option>permit</option><option>deny</option></select></label>
+      <label>Protocol <select id="proto"><option>tcp</option><option>udp</option><option>icmp</option><option>ip</option></select></label>
+      <label>Source address <input id="src" value="any"></label>
+      <label>Destination address <input id="dst" value="203.0.113.10"></label>
+      <div class="ports">
+        <label>Source port <input id="sp" placeholder="Any port" list="services"></label>
+        <select id="spPick" aria-label="Source port suggestions"></select>
+      </div>
+      <div class="ports">
+        <label>Destination port <input id="dp" value="80" list="services"></label>
+        <select id="dpPick" aria-label="Destination port suggestions"></select>
+      </div>
+    </div>
+    <datalist id="services"></datalist>
+    <small>Addresses accept any, a single IPv4 address, or a CIDR subnet.
+      Leave a port blank for any, enter one number, or enter a range such as 8000-8100.</small>
+  </section>
+
+  <h2>Interface attachment</h2>
+  <div class="grid">
+    <label>Interface (optional) <input id="iface" placeholder="ASA nameif, e.g. campus"></label>
+    <label>Direction <select id="direction"><option>in</option><option>out</option></select></label>
+  </div>
+  <small>If the interface already has an ACL, enter its existing name above to add rules to it.</small>
+
+  <h2>Generated configuration</h2>
+  <p id="summary" role="status"></p>
+  <textarea id="output" rows="6" readonly aria-label="Generated Cisco commands"></textarea>
+  <div class="buttons"><button type="button" class="primary" id="copy">Copy commands</button></div>
+  </section>
+
+  <section id="subnetPanel" role="tabpanel" aria-labelledby="subnetTab" hidden>
+    <h2>IPv4 subnet calculator</h2>
+    <p>Enter an IPv4 address and prefix length or subnet mask. Host addresses are automatically mapped to their network.</p>
+    <div class="grid">
+      <label>IPv4 address <input id="subnetIp" value="192.168.10.193" placeholder="192.168.10.193" spellcheck="false"></label>
+      <label>Prefix length or subnet mask <input id="subnetMask" value="26" placeholder="26, /26, or 255.255.255.192" spellcheck="false"></label>
+    </div>
+    <p id="subnetStatus" role="status"></p>
+    <dl id="subnetResults" class="results" hidden>
+      <div><dt>Network address</dt><dd id="networkAddress"></dd></div>
+      <div><dt>Network CIDR</dt><dd id="networkCidr"></dd></div>
+      <div><dt>First usable address</dt><dd id="firstUsable"></dd></div>
+      <div><dt>Last usable address</dt><dd id="lastUsable"></dd></div>
+      <div><dt>Broadcast address</dt><dd id="broadcastAddress"></dd></div>
+      <div><dt>Usable hosts</dt><dd id="usableHosts"></dd></div>
+      <div><dt>Total addresses</dt><dd id="totalAddresses"></dd></div>
+      <div><dt>Subnet mask</dt><dd id="subnetNetmask"></dd></div>
+      <div><dt>Wildcard mask</dt><dd id="subnetWildcard"></dd></div>
+      <div><dt>Prefix length</dt><dd id="subnetPrefix"></dd></div>
+      <div><dt>Host bits</dt><dd id="subnetHostBits"></dd></div>
+    </dl>
+    <small>For /31, both addresses are treated as usable point-to-point endpoints. A /32 represents one host. Neither has a broadcast address. Counts describe subnet capacity and do not subtract special-purpose or reserved addresses.</small>
+  </section>
+</main>
+
+<script>
+'use strict';
+const get = id => document.getElementById(id);
+const value = id => get(id).value.trim();
+
+const services = {
+  tcp: {
+    20:'FTP data', 21:'FTP control', 22:'SSH', 23:'Telnet', 25:'SMTP',
+    49:'TACACS+', 53:'DNS', 80:'HTTP', 110:'POP3', 143:'IMAP',
+    179:'BGP', 389:'LDAP', 443:'HTTPS', 445:'SMB', 587:'SMTP submission',
+    636:'LDAPS', 993:'IMAPS', 995:'POP3S', 3389:'RDP', 6514:'Syslog over TLS',
+    8080:'HTTP alternate'
+  },
+  udp: {
+    53:'DNS', 67:'DHCP server / relay', 68:'DHCP client', 69:'TFTP initial request',
+    123:'NTP', 161:'SNMP queries', 162:'SNMP traps', 443:'QUIC / HTTP/3',
+    500:'IKE', 514:'Syslog', 520:'RIP', 1812:'RADIUS authentication',
+    1813:'RADIUS accounting', 4500:'IPsec NAT traversal'
+  }
+};
+
+function address(raw, asa) {
+  const s = raw.trim().toLowerCase();
+  if (s === 'any') return 'any';
+  const m = s.match(/^(\d{1,3}(?:\.\d{1,3}){3})(?:\/(\d{1,2}))?$/);
+  if (!m) throw Error('Invalid address: ' + (s || '(empty)'));
+  const octets = m[1].split('.').map(Number);
+  const bits = Number(m[2] ?? 32);
+  if (octets.some(n => n > 255) || bits > 32) throw Error('Invalid IPv4 address or prefix: ' + s);
+  const mask = octets.map((_, i) => {
+    const used = Math.max(0, Math.min(8, bits - 8*i));
+    return 256 - 2**(8-used);
+  });
+  const network = octets.map((n,i) => n & mask[i]);
+  if (network.some((n,i) => n !== octets[i])) {
+    throw Error('Use network address ' + network.join('.') + '/' + bits + ' for ' + s);
+  }
+  if (bits === 0) return 'any';
+  if (bits === 32) return 'host ' + octets.join('.');
+  return network.join('.') + ' ' + mask.map(n => asa ? n : 255-n).join('.');
+}
+
+function port(raw) {
+  if (!raw) return '';
+  const m = raw.match(/^(\d{1,5})(?:-(\d{1,5}))?$/);
+  if (!m) throw Error('Enter a port such as 22 or a range such as 8000-8100.');
+  const first = Number(m[1]), last = Number(m[2] ?? m[1]);
+  if (last > 65535 || first > last) throw Error('Ports must be between 0 and 65535, in ascending order.');
+  return first === last ? ' eq ' + first : ' range ' + first + ' ' + last;
+}
+
+function ipv4Number(raw) {
+  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(raw)) throw Error('Enter an IPv4 address with four octets.');
+  const octets = raw.split('.').map(Number);
+  if (octets.some(n => n > 255)) throw Error('IPv4 octets must be between 0 and 255.');
+  return octets.reduce((n,octet) => n * 256 + octet,0);
+}
+
+function dottedAddress(n) {
+  return [24,16,8,0].map(shift => (n >>> shift) & 255).join('.');
+}
+
+function calculateSubnet(ip, rawMask) {
+  const number = ipv4Number(ip.trim());
+  const maskInput = rawMask.trim();
+  let prefix;
+  if (/^\/?\d{1,2}$/.test(maskInput)) {
+    prefix = Number(maskInput.replace('/',''));
+    if (prefix > 32) throw Error('Prefix length must be between 0 and 32.');
+  } else {
+    const binary = ipv4Number(maskInput).toString(2).padStart(32,'0');
+    if (!/^1*0*$/.test(binary)) throw Error('Subnet mask must have contiguous network bits, such as 255.255.255.0.');
+    prefix = binary.indexOf('0') === -1 ? 32 : binary.indexOf('0');
+  }
+  const total = 2 ** (32-prefix);
+  const network = Math.floor(number/total) * total;
+  const last = network + total - 1;
+  return {
+    network, last, prefix, total,
+    firstUsable:prefix >= 31 ? network : network+1,
+    lastUsable:prefix >= 31 ? last : last-1,
+    usable:prefix >= 31 ? total : total-2,
+    mask:2**32-total, wildcard:total-1
+  };
+}
+
+function renderSubnet() {
+  const ids = ['networkAddress','networkCidr','firstUsable','lastUsable','broadcastAddress',
+    'usableHosts','totalAddresses','subnetNetmask','subnetWildcard','subnetPrefix','subnetHostBits'];
+  try {
+    const subnet = calculateSubnet(value('subnetIp'),value('subnetMask'));
+    const results = [dottedAddress(subnet.network),`${dottedAddress(subnet.network)}/${subnet.prefix}`,
+      dottedAddress(subnet.firstUsable),dottedAddress(subnet.lastUsable),
+      subnet.prefix >= 31 ? 'Not applicable' : dottedAddress(subnet.last),
+      subnet.usable.toLocaleString('en-US'),subnet.total.toLocaleString('en-US'),
+      dottedAddress(subnet.mask),dottedAddress(subnet.wildcard),`/${subnet.prefix}`,32-subnet.prefix];
+    ids.forEach((id,i) => get(id).textContent = results[i]);
+    get('subnetResults').hidden = false;
+    get('subnetStatus').textContent = subnet.prefix === 31 ? 'Point-to-point subnet: 2 usable endpoints.'
+      : subnet.prefix === 32 ? 'Single-host route: 1 address.' : 'Subnet calculated.';
+  } catch (error) {
+    ids.forEach(id => get(id).textContent = '');
+    get('subnetResults').hidden = true;
+    get('subnetStatus').textContent = error.message;
+  }
+}
+
+const toolTabs = ['aclTab','subnetTab'];
+function selectTool(id) {
+  toolTabs.forEach(tabId => {
+    const selected = tabId === id;
+    get(tabId).setAttribute('aria-selected',String(selected));
+    get(tabId).tabIndex = selected ? 0 : -1;
+    get(tabId === 'aclTab' ? 'aclPanel' : 'subnetPanel').hidden = !selected;
+  });
+}
+toolTabs.forEach((id,index) => {
+  get(id).addEventListener('click',() => selectTool(id));
+  get(id).addEventListener('keydown',event => {
+    let next;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') next = toolTabs[1-index];
+    if (event.key === 'Home') next = toolTabs[0];
+    if (event.key === 'End') next = toolTabs[1];
+    if (next) { event.preventDefault(); selectTool(next); get(next).focus(); }
+  });
+});
+get('subnetIp').addEventListener('input',renderSubnet);
+get('subnetMask').addEventListener('input',renderSubnet);
+
+function manualPolicy() {
+  const proto = value('proto');
+  const hasPorts = proto === 'tcp' || proto === 'udp';
+  return {
+    rules:[[value('action'),proto,value('src'),hasPorts ? value('sp') : '',
+      value('dst'),hasPorts ? value('dp') : '']],
+    note:'Manual IPv4 rule.'
+  };
+}
+
+function render() {
+  const asa = value('platform') === 'asa';
+  get('iface').placeholder = asa ? 'ASA nameif, e.g. campus' : 'IOS interface, e.g. Gi0/0/0';
+  document.querySelectorAll('.ports').forEach(x => x.hidden = !services[value('proto')]);
+  try {
+    const acl = value('acl'), iface = value('iface'), dir = value('direction');
+    if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(acl)) throw Error('Enter an ACL name beginning with a letter.');
+    if (iface && !/^[A-Za-z][A-Za-z0-9_./-]*$/.test(iface)) throw Error('Enter a single interface name.');
+    const policy = manualPolicy();
+    const entries = policy.rules.map(([act,proto,src,sp,dst,dp]) =>
+      `${act} ${proto} ${address(src,asa)}${port(sp)} ${address(dst,asa)}${port(dp)}`);
+    const lines = asa ? entries.map(rule => `access-list ${acl} extended ${rule}`)
+      : [`ip access-list extended ${acl}`, ...entries.map(rule => ' ' + rule),'exit'];
+    if (iface) {
+      if (asa) lines.push(`access-group ${acl} ${dir} interface ${iface}`);
+      else lines.push(`interface ${iface}`,` ip access-group ${acl} ${dir}`,'exit');
+    }
+    get('output').value = lines.join('\n');
+    get('summary').textContent = policy.note;
+    get('copy').disabled = false;
+  } catch (e) {
+    get('output').value = '';
+    get('summary').textContent = e.message;
+    get('copy').disabled = true;
+  }
+}
+
+function refreshSuggestions() {
+  const entries = Object.entries(services[value('proto')] || {});
+  const list = get('services');
+  list.replaceChildren();
+  for (const [n,desc] of entries) list.append(new Option(`${n} – ${desc}`,n));
+  for (const id of ['sp','dp']) {
+    const menu = get(id+'Pick');
+    menu.replaceChildren(new Option('Select a service…',''),new Option('Any port','any'));
+    for (const [n,desc] of entries) menu.add(new Option(`${n} – ${desc}`,n));
+  }
+}
+
+for (const id of ['sp','dp']) {
+  get(id+'Pick').addEventListener('change',event => {
+    const selection = event.target.value;
+    if (selection) get(id).value = selection === 'any' ? '' : selection;
+    event.target.value = '';
+    render();
+  });
+}
+get('proto').addEventListener('change',refreshSuggestions);
+get('copy').addEventListener('click',async () => {
+  const out = get('output');
+  try {
+    await navigator.clipboard.writeText(out.value);
+    get('summary').textContent = 'Commands copied.';
+  } catch {
+    out.focus();
+    out.select();
+    get('summary').textContent = 'Commands selected. Press Ctrl+C or Command+C to copy.';
+  }
+});
+document.addEventListener('input',render);
+document.addEventListener('change',render);
+refreshSuggestions();
+render();
+renderSubnet();
+</script>
+</body>
+</html>
