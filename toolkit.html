@@ -36,6 +36,17 @@
   footer summary { cursor:pointer; color:#075a50 }
   footer pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; background:white; border-radius:6px; padding:16px }
   [hidden] { display:none!important }
+
+  .tableScroll { overflow:auto; margin:14px 0 8px; border:1px solid #ccd9db; border-radius:6px }
+  table { width:100%; border-collapse:collapse; font-size:14px }
+  caption { text-align:left; font-weight:700; padding:10px; color:#075a50; background:#eef5f4 }
+  th,td { padding:8px; border:1px solid #d6e1e2; text-align:left; vertical-align:top }
+  td input,td select { min-width:145px }
+  .namedMenu { font-size:13px; font-weight:400; margin-top:5px }
+  .fileLabel { margin:0; font-size:14px; max-width:240px }
+  .command { font:14px/1.6 monospace; background:#102d35; color:#e1fff7 }
+  .notice { padding:12px; border-left:4px solid #b77608; background:#fff6df }
+  input[type="checkbox"] { width:auto; margin-right:6px; accent-color:#08695f }
 </style>
 </head>
 
@@ -79,7 +90,7 @@
     </div>
     <datalist id="services"></datalist>
     <label>Rule description <textarea id="ruleDescription" rows="3" readonly></textarea></label>
-    <div class="buttons"><button type="button" id="removeRule" disabled>Remove rule</button></div>
+    <div class="buttons"><button type="button" id="removeRule" disabled>Remove rule</button><button type="button" data-move="-1">Move up</button><button type="button" data-move="1">Move down</button></div>
     </fieldset>
     </div>
     <div class="buttons"><button type="button" id="addRule">Add rule</button></div>
@@ -93,12 +104,29 @@
     <label>Interface (optional) <input id="iface" placeholder="ASA nameif, e.g. campus"></label>
     <label>Direction <select id="direction"><option>in</option><option>out</option></select></label>
   </div>
-  <small>If the interface already has an ACL, enter its existing name above to add rules to it.</small>
+  <p>Applying a new ACL is optional: leave the interface blank to generate entries only. Inspect the existing ACL and its attachment before merging these entries. Entering an existing name can append entries after an earlier deny; it does not replace or reorder the device policy.</p>
 
   <h2>Generated configuration</h2>
   <p id="summary" role="status"></p>
   <textarea id="output" rows="6" readonly aria-label="Generated Cisco commands"></textarea>
-  <div class="buttons"><button type="button" class="primary" id="copy">Copy commands</button></div>
+  <div class="buttons"><button type="button" class="primary" id="copy">Copy commands</button><button type="button" id="openTester">Test this ACL</button></div>
+
+  <section id="packetTester" class="rule" hidden>
+    <h2>ACL packet tester</h2>
+    <p>Tests the displayed rules in order. This is the selected ACL's decision only. Routing, NAT, ASA connection state and end-to-end reachability are outside this calculation.</p>
+    <label>Packet preset <select id="packetPreset"><option value="">Manual packet</option><option value="discover">DHCP Discover</option><option value="relay">Relay-to-server request</option><option value="reply">Server-to-relay reply</option><option value="renew">Direct lease renewal</option><option value="http">HTTP</option><option value="https">HTTPS</option><option value="dns">DNS</option><option value="ssh">SSH</option><option value="icmp">ICMP echo</option></select></label>
+    <p id="packetLeg">One packet, evaluated in the direction it encounters this ACL.</p>
+    <div class="grid">
+      <label>Packet source IP <input id="packetSrc" value="192.168.50.130" list="namedHosts"></label>
+      <label>Packet destination IP <input id="packetDst" value="10.1.1.1" list="namedHosts"></label>
+      <label>Packet protocol <select id="packetProto"><option>udp</option><option>tcp</option><option>icmp</option></select></label>
+      <label>Packet source port <input id="packetSp" value="68" inputmode="numeric"></label>
+      <label>Packet destination port <input id="packetDp" value="67" inputmode="numeric"></label>
+    </div>
+    <button type="button" id="testPacket">Test packet</button>
+    <p id="packetResult" role="status"></p>
+    <details><summary>Expand rule trace</summary><ol id="packetTrace"></ol></details>
+  </section>
   </section>
 
   <section id="subnetPanel" role="tabpanel" aria-labelledby="subnetTab" hidden>
@@ -124,6 +152,130 @@
     </dl>
     <small>For /31, both addresses are treated as usable point-to-point endpoints. A /32 represents one host. Neither has a broadcast address. Counts describe subnet capacity and do not subtract special-purpose or reserved addresses.</small>
   </section>
+
+  <section id="topologyPanel" role="tabpanel" aria-labelledby="topologyTab" hidden>
+    <h2>Shared topology and addressing</h2>
+    <p>Define names once, then use the named-value selectors in other tools. Manual entry remains available. Data is kept in this page session; export a backup before closing or reloading.</p>
+    <div class="buttons"><button id="loadExample" type="button">Load practical example</button><button id="exportTopology" type="button">Export topology</button><label class="fileLabel">Import topology <input type="file" id="importTopology" accept=".json,application/json"></label></div>
+    <p id="topologyStatus" role="status"></p>
+    <div id="topologyTables"></div>
+    <h2>Addressing checks</h2><ul id="topologyIssues" aria-live="polite"></ul>
+  </section>
+  <datalist id="namedDevices"></datalist><datalist id="namedHosts"></datalist><datalist id="namedAddresses"></datalist>
+
+
+  <section id="switchPanel" role="tabpanel" aria-labelledby="switchTab" hidden>
+    <h2>Switch &amp; DHCP configuration</h2>
+    <p>Assign ports below or in Topology. Access ports with “Single-host profile = yes” are endpoint ports. Trunks and routed ports are infrastructure. Each device receives a separate configuration block.</p>
+    <label>Addressing source <select id="switchSource"><option value="auto">Use shared topology when devices exist</option><option value="manual">Use standalone manual addressing</option></select></label>
+    <div class="grid">
+      <label>Access switch <input list="namedDevices" id="accessDevice" value="ASW1"></label>
+      <label>Distribution switch <input list="namedDevices" id="mlsDevice" value="DSW1"></label>
+      <label>IOS DHCP server device <input list="namedDevices" id="dhcpDevice" value="R1"></label>
+      <label>DHCP server IP <input id="dhcpServer" value="10.1.1.1" data-named></label>
+    </div>
+    <details><summary>Standalone manual addressing (used when topology is empty)</summary>
+      <div class="grid">
+        <label>Manual VLAN <input id="manualVlan" value="10"></label>
+        <label>Manual subnet CIDR <input id="manualNetwork" value="192.168.10.192/26" data-named></label>
+        <label>Manual gateway <input id="manualGateway" value="192.168.10.254" data-named></label>
+        <label>Manual DHCP first <input id="manualStart" value="192.168.10.193"></label>
+        <label>Manual DHCP last <input id="manualEnd" value="192.168.10.254"></label>
+        <label>Access client ports <input id="manualAccess" value="Fa0/1-4"></label>
+        <label>Access switch trunk uplinks <input id="manualTrunks" value="Gi0/1"></label>
+        <label>DSW trunk ports <input id="manualMlsTrunks" value="Gi0/1"></label>
+        <label>Unused access switch ports (explicit) <input id="manualUnused" placeholder="Fa0/5-24"></label>
+        <label>Access switch legitimate DHCP reply ports <input id="manualTrustAccess" placeholder="Gi0/1,Gi0/2"></label>
+        <label>DSW legitimate DHCP reply ports <input id="manualTrustMls" placeholder="Gi0/1"></label>
+      </div>
+      <label><input type="checkbox" id="manualTrustReviewed">I reviewed which interfaces receive legitimate DHCP replies on both switches; blank means none.</label>
+      <p>Use Topology to add DSW routed transit ports and any number of VLANs or uplinks. In standalone mode, add DHCP-server interface addressing separately on the device.</p>
+    </details>
+    <h2>Port assignments and DHCP trust</h2>
+    <p>For DHCP snooping, answer “Receives legitimate DHCP replies?” on every active Layer 2 port of the selected switches. Select yes for every legitimate receiving uplink or server port, no for client ports. Review is unanswered. DAI trust is a separate infrastructure decision.</p>
+    <div id="switchPorts"></div>
+    <h2>Selectable defences</h2>
+    <div class="grid">
+      <label><input type="checkbox" id="enablePortSecurity">Single-host port security on endpoint profiles</label>
+      <label><input type="checkbox" id="enableSticky">Sticky MAC learning (requires port security)</label>
+      <label>Violation mode <select id="violation"><option>restrict</option><option>shutdown</option><option>protect</option></select></label>
+      <label><input type="checkbox" id="enableSnooping">DHCP snooping</label>
+      <label>Per-client-port DHCP rate (packets/s, blank = off) <input id="dhcpRate" placeholder="15"></label>
+      <label><input type="checkbox" id="enablePortfast">PortFast on endpoint profiles</label>
+      <label><input type="checkbox" id="enableBpdu">BPDU Guard on endpoint profiles</label>
+      <label><input type="checkbox" id="enableUnused">Shutdown explicitly selected unused ports</label>
+      <label><input type="checkbox" id="enableDhcp" checked>Generate IOS DHCP pools and relay helpers</label>
+    </div>
+    <p class="notice">Packet Tracer support depends on device model and IOS image. Verify port security, snooping, rate limits, PortFast, BPDU Guard, routed ports and relay commands on the selected device. Trunk encapsulation selection is model-specific and is not assumed.</p>
+    <button type="button" id="generateSwitch">Generate switch &amp; DHCP configuration</button>
+    <p id="switchStatus" role="status"></p><div id="switchOutputs"></div>
+    <h2>DHCP across a firewall</h2>
+    <p>Review the addresses observed at this ACL, after any translation, and confirm the relay source. This previews separate ACL policies by direction; it does not attach them or infer ASA state. DHCP broadcast forwarding needs relay configuration, even if an ACL permits a broadcast.</p>
+    <div class="grid">
+      <label>Observed relay source IP <input id="relaySource" value="192.168.10.254" data-named></label>
+      <label>Observed DHCP client IP (renewal) <input id="relayClient" value="192.168.10.194" data-named></label>
+      <label>Firewall syntax <select id="relayPlatform"><option value="ios">IOS</option><option value="asa">ASA</option></select></label>
+    </div>
+    <div id="dhcpLegs"></div>
+    <label><input type="checkbox" id="relayConfirmed">I confirm the relay source and observed addresses for these DHCP legs.</label>
+    <button type="button" id="generateRelayAcl">Generate directional DHCP ACL entries</button>
+    <p id="relayStatus" role="status"></p><div id="relayOutputs"></div>
+  </section>
+
+
+  <section id="routingPanel" role="tabpanel" aria-labelledby="routingTab" hidden>
+    <h2>Routing, management &amp; anti-spoofing</h2>
+    <h3>Static routes</h3>
+    <p>Enter one row per device and destination. IOS uses ip route; ASA uses route with the ASA nameif. These routes are separate from existing device routes, which the tool cannot inspect.</p>
+    <div id="routeRows"></div><button id="addRoute" type="button">Add static route</button>
+    <h3>Forward and return paths</h3>
+    <div class="grid"><label>Path source host <input id="pathSource" value="192.168.10.194" data-named></label><label>Path destination host <input id="pathDestination" value="10.1.1.1" data-named></label></div>
+    <p>Paths follow entered connected subnets, explicit transit links and the static routes above. Unentered dynamic routes, Layer 2 forwarding, ACLs, NAT and device state are outside this calculation.</p>
+    <div id="routePaths" aria-live="polite"></div>
+    <h3>IOS SSH management profile</h3>
+    <label><input type="checkbox" id="enableSsh">Generate restricted VTY SSH management</label>
+    <div class="grid">
+      <label>Managed IOS device <input list="namedDevices" id="manageDevice" value="DSW1"></label>
+      <label>Admin host / management CIDR <input id="adminSource" value="192.168.10.193" data-named></label>
+      <label>Management target IP <input id="managementTarget" value="192.168.10.254" data-named></label>
+      <label>SSH domain name <input id="manageDomain" value="lab.example"></label>
+      <label>Last existing VTY line <select id="vtyLast"><option>15</option><option>4</option></select></label>
+    </div>
+    <p>Fill credential placeholders before use. Inspect show line and cover every existing VTY line; some models have lines 0–4 and others 0–15. RSA key generation and supported SSH syntax depend on the image. Reconcile an existing VTY ACL before replacing it.</p>
+    <h3>Separate anti-spoofing controls</h3>
+    <label><input type="checkbox" id="enableIpsg">IP Source Guard on selected endpoint profiles</label>
+    <p>Layer 2 access-port IP source validation against DHCP snooping or static IP/MAC/VLAN/port bindings. Configure the switch assignments and enable snooping in Switch &amp; DHCP.</p>
+    <label><input type="checkbox" id="enableDai">Dynamic ARP Inspection on configured VLANs</label>
+    <p>Checks ARP IP-to-MAC claims using snooping bindings or the generated static-host ARP ACL. ARP infrastructure trust is selected separately from DHCP trust in the interface table.</p>
+    <label><input type="checkbox" id="bindingReviewed">I entered all static endpoint hosts, attached ports and MAC addresses in Topology, and reviewed infrastructure ARP trust.</label>
+    <label><input type="checkbox" id="enableSourceFilter">Routed source-address filtering</label>
+    <p>Checks only the source IP prefix at a routed ingress. It does not validate MAC addresses or DHCP bindings and cannot distinguish spoofing inside an allowed prefix.</p>
+    <div class="grid">
+      <label>Source-filter device <input list="namedDevices" id="filterDevice" value="DSW1"></label>
+      <label>Source-filter syntax <select id="filterPlatform"><option value="ios">IOS</option><option value="asa">ASA</option></select></label>
+      <label>Routed ingress interface / ASA nameif <input id="filterInterface" value="Vlan10"></label>
+      <label>Legitimate source prefix / host <input id="filterSource" value="192.168.10.192/26" data-named></label>
+    </div>
+    <label><input type="checkbox" id="filterDiscover">Also permit initial DHCP broadcast UDP 0.0.0.0:68 → 255.255.255.255:67 at this ingress</label>
+    <p class="notice">IP Source Guard, DAI, RSA options, VTY counts and routed source filtering depend on the Packet Tracer device model or IOS image. Their simulator support has not been verified. For static endpoints, supply bindings before enabling enforcement. Applying the generated ingress ACL replaces that interface's current IPv4 ACL; merge with the existing policy first.</p>
+    <button id="generateRouting" type="button">Generate routes &amp; management</button>
+    <p id="routingStatus" role="status"></p><div id="routingOutputs"></div>
+  </section>
+
+
+  <section id="verificationPanel" role="tabpanel" aria-labelledby="verificationTab" hidden>
+    <h2>Verification checklist</h2>
+    <p>Inspection commands and PC actions are separate from generated configuration. Run checks on the labelled device after reviewing and applying its configuration. Device counters and live outcomes cannot be inferred from this page.</p>
+    <p id="verificationStatus" role="status"></p>
+    <div class="tableScroll"><table id="verificationTable"><caption>Feature checks and paired tests</caption><thead><tr><th scope="col">Device / endpoint</th><th scope="col">Verification command or PC action</th><th scope="col">Expected observation</th><th scope="col">Next check if it fails</th></tr></thead><tbody id="verificationRows"></tbody></table></div>
+    <p class="notice">Check show version, available commands and feature behaviour on the exact Packet Tracer model / IOS image or physical rack. IP Source Guard, DAI, DHCP snooping and rate limits, RSA / VTY options and routed-port support have not been verified on a Cisco device here. Save only after verification; the toolkit does not deploy commands.</p>
+    <details><summary>Cisco command references (optional online reading)</summary><ul>
+      <li><a href="https://www.cisco.com/c/en/us/td/docs/switches/lan/catalyst3850/software/release/37e/consolidated_guide/b_37e_consolidated_3850_cg/configuring_dhcp.html" target="_blank" rel="noopener">Catalyst DHCP and snooping configuration</a></li>
+      <li><a href="https://www.cisco.com/c/en/us/support/docs/switches/lan-switch-software/222274-troubleshoot-dynamic-arp-inspection-dai.html" target="_blank" rel="noopener">Cisco DAI and IP Source Guard troubleshooting</a></li>
+      <li><a href="https://www.cisco.com/c/en/us/support/docs/security/adaptive-security-appliance-asa-software/116265-configure-product-00.html" target="_blank" rel="noopener">Cisco ASA DHCP relay and packet captures</a></li>
+    </ul><p>All toolkit functions and assets work offline. These links are optional references only.</p></details>
+  </section>
+
 </main>
 
 <footer>
@@ -268,16 +420,16 @@ function selectTool(id) {
     const selected = tabId === id;
     get(tabId).setAttribute('aria-selected',String(selected));
     get(tabId).tabIndex = selected ? 0 : -1;
-    get(tabId === 'aclTab' ? 'aclPanel' : 'subnetPanel').hidden = !selected;
+    get(tabId.replace(/Tab$/,'Panel')).hidden = !selected;
   });
 }
 toolTabs.forEach((id,index) => {
   get(id).addEventListener('click',() => selectTool(id));
   get(id).addEventListener('keydown',event => {
     let next;
-    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') next = toolTabs[1-index];
+    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') next = toolTabs[(toolTabs.indexOf(id) + (event.key === 'ArrowRight' ? 1 : toolTabs.length-1)) % toolTabs.length];
     if (event.key === 'Home') next = toolTabs[0];
-    if (event.key === 'End') next = toolTabs[1];
+    if (event.key === 'End') next = toolTabs[toolTabs.length-1];
     if (next) { event.preventDefault(); selectTool(next); get(next).focus(); }
   });
 });
@@ -442,6 +594,805 @@ document.addEventListener('input',render);
 document.addEventListener('change',render);
 render();
 renderSubnet();
+</script>
+<script>
+'use strict';
+
+// Return validated rule data from the existing editor, retaining the displayed order.
+function readPolicy() {
+  return ruleRows.map((row,index) => {
+    try {
+      buildRule(row,true);
+      return Object.fromEntries(['action','proto','src','dst','sp','dp'].map(k => [k,row.fields[k].value.trim()]));
+    } catch(e) { throw Error('Rule '+(index+1)+': '+e.message); }
+  });
+}
+// Match a concrete IPv4 address against the same validated address syntax as the generator.
+function matchesAddress(rule, ip) {
+  address(rule,true);
+  if (rule.toLowerCase() === 'any') return true;
+  const [network,prefix='32'] = rule.split('/');
+  const subnet = calculateSubnet(network,prefix), n = ipv4Number(ip);
+  return n >= subnet.network && n <= subnet.last;
+}
+// Match a single packet port against an editor port or inclusive range.
+function matchesPort(rule, packet) {
+  port(rule);
+  if (!rule) return true;
+  const [first,last=first] = rule.split('-').map(Number);
+  return packet >= first && packet <= last;
+}
+// Evaluate first-match ACL semantics and retain each preceding mismatch for the trace.
+function evaluatePacket(rules, packet) {
+  ipv4Number(packet.src); ipv4Number(packet.dst);
+  if (!['tcp','udp','icmp'].includes(packet.proto)) throw Error('Select TCP, UDP or ICMP.');
+  if (packet.proto !== 'icmp') for (const key of ['sp','dp']) {
+    if (!/^\d{1,5}$/.test(String(packet[key])) || Number(packet[key]) > 65535) throw Error('Packet ports must be concrete numbers from 0 to 65535.');
+  }
+  // Validate the entire ACL before calculating a decision, even after an early match.
+  for (const rule of rules) {
+    address(rule.src,true); address(rule.dst,true);
+    if (!['permit','deny'].includes(rule.action) || !['tcp','udp','icmp','ip'].includes(rule.proto)) throw Error('Invalid rule action or protocol.');
+    if (['tcp','udp'].includes(rule.proto)) { port(rule.sp); port(rule.dp); }
+  }
+  const trace = [];
+  for (const [index,rule] of rules.entries()) {
+    const misses = [];
+    if (rule.proto !== 'ip' && rule.proto !== packet.proto) misses.push('protocol differs');
+    if (!matchesAddress(rule.src,packet.src)) misses.push('source address outside rule');
+    if (!matchesAddress(rule.dst,packet.dst)) misses.push('destination address outside rule');
+    if (['tcp','udp'].includes(rule.proto) && rule.proto === packet.proto) {
+      if (!matchesPort(rule.sp,Number(packet.sp))) misses.push('source port outside rule');
+      if (!matchesPort(rule.dp,Number(packet.dp))) misses.push('destination port outside rule');
+    }
+    trace.push('Rule '+(index+1)+': '+(misses.length ? 'skipped — '+misses.join('; ') : rule.action.toUpperCase()+' — all applicable fields match'));
+    if (!misses.length) return {action:rule.action.toUpperCase(),rule:index+1,reason:'First matching rule; all applicable fields match.',trace};
+  }
+  return {action:'DENY',rule:null,reason:'Implicit deny: no rule matches.',trace};
+}
+// Refresh the tester automatically whenever policy order or any packet field changes.
+function renderPacket() {
+  const ports = value('packetProto') !== 'icmp';
+  get('packetSp').disabled = get('packetDp').disabled = !ports;
+  get('packetTrace').replaceChildren();
+  try {
+    const packet = Object.fromEntries(['src','dst','proto','sp','dp'].map(k => [k,value('packet'+k[0].toUpperCase()+k.slice(1))]));
+    const result = evaluatePacket(readPolicy(),packet);
+    get('packetResult').textContent = result.action+' — '+(result.rule ? 'Rule '+result.rule+'. ' : '')+result.reason;
+    for (const message of result.trace) { const li = document.createElement('li'); li.textContent = message; get('packetTrace').append(li); }
+  } catch(e) { get('packetResult').textContent = 'Cannot test: '+e.message; }
+}
+// Populate an editable packet, with an explicit DHCP exchange leg rather than a generic DHCP label.
+function loadPacketPreset() {
+  const presets = {
+    discover:['0.0.0.0','255.255.255.255','udp','68','67','Initial client broadcast on the local LAN; routers do not forward this broadcast as an ordinary routed packet.'],
+    relay:['192.168.50.190','10.1.1.1','udp','67','67','Relay to server, unicast request. Confirm the actual observed relay source address.'],
+    reply:['10.1.1.1','192.168.50.190','udp','67','67','Server to relay, unicast reply. The relay subsequently delivers a separate UDP 67 → 68 client leg.'],
+    renew:['192.168.50.130','10.1.1.1','udp','68','67','Direct renewal: an addressed client unicasts to its DHCP server.'],
+    http:['192.168.50.130','203.0.113.10','tcp','49152','80','Client to HTTP server, initial request.'],
+    https:['192.168.50.130','203.0.113.10','tcp','49152','443','Client to HTTPS server, initial request.'],
+    dns:['192.168.50.130','10.1.1.1','udp','49152','53','Client to DNS server, UDP query; TCP DNS is a separate test.'],
+    ssh:['192.168.50.130','10.1.1.1','tcp','49152','22','Client to SSH management endpoint.'],
+    icmp:['192.168.50.130','10.1.1.1','icmp','','','ICMP echo request direction. ICMP types are not distinguished by this rule editor.']
+  };
+  const preset = presets[value('packetPreset')];
+  if (preset) {
+    ['Src','Dst','Proto','Sp','Dp'].forEach((k,i) => get('packet'+k).value = preset[i]);
+    get('packetLeg').textContent = preset[5];
+  } else get('packetLeg').textContent = 'Manual packet in the direction it encounters this ACL.';
+  renderPacket();
+}
+get('openTester').addEventListener('click',() => { get('packetTester').hidden = false; renderPacket(); get('packetSrc').focus(); });
+get('testPacket').addEventListener('click',renderPacket);
+get('packetPreset').addEventListener('change',loadPacketPreset);
+// Reorder both the shared model and actual editor rows so CLI and packet decisions stay synchronized.
+get('ruleRows').addEventListener('click',event => {
+  const button = event.target.closest('[data-move]');
+  if (!button) return;
+  const index = ruleRows.findIndex(row => row.element.contains(button)), target = index + Number(button.dataset.move);
+  if (index < 0 || target < 0 || target >= ruleRows.length) return;
+  const row = ruleRows.splice(index,1)[0]; ruleRows.splice(target,0,row);
+  ruleRows.forEach(item => get('ruleRows').append(item.element));
+  updateRuleLabels(); render(); renderPacket();
+});
+// Recompute after original handlers finish, including removal and service-menu selections.
+document.addEventListener('input',renderPacket);
+document.addEventListener('change',renderPacket);
+get('ruleRows').addEventListener('click',renderPacket);
+get('addRule').addEventListener('click',renderPacket);
+renderPacket();
+
+
+const topology = {devices:[],subnets:[],vlans:[],interfaces:[],links:[],hosts:[]};
+const topoSchema = {
+  devices:[['name','Device name'],['kind','Role',['access','multilayer','ios','asa','host']]],
+  subnets:[['name','Subnet name'],['cidr','Network CIDR'],['gateway','Gateway IP'],['start','DHCP first IP'],['end','DHCP last IP'],['purpose','Purpose',['lan','transit']]],
+  vlans:[['id','VLAN ID'],['name','VLAN name'],['subnet','Subnet','subnets']],
+  interfaces:[['device','Device','devices'],['name','Interface / range'],['ip','IPv4 address'],['subnet','Subnet','subnets'],['mode','Assignment',['access','trunk','svi','transit','unused']],['vlan','Access / SVI VLAN'],['allowed','Trunk allowed VLANs'],['security','Single-host profile',['no','yes']],['trust','Receives legitimate DHCP replies?',['review','yes','no']],['arpTrust','Trusted ARP infrastructure?',['no','yes']]],
+  links:[['aDevice','Device A','devices'],['aPort','Interface A'],['bDevice','Device B','devices'],['bPort','Interface B']],
+  hosts:[['name','Host name'],['ip','IPv4 address'],['subnet','Subnet','subnets'],['device','Attached device','devices'],['port','Client interface'],['mac','MAC (static bindings)'],['allocation','Address type',['dhcp','static']]]
+};
+// Escape all user-provided labels before inserting table markup or generated checklist content.
+function escapeHtml(text) { return String(text ?? '').replace(/[&<>"']/g,c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+// Add a new accessible tab without changing the original editor's initialization.
+function addToolTab(key,label) {
+  const button = document.createElement('button'); button.type = 'button'; button.id = key+'Tab';
+  button.setAttribute('role','tab'); button.setAttribute('aria-controls',key+'Panel'); button.setAttribute('aria-selected','false'); button.tabIndex = -1; button.textContent = label;
+  document.querySelector('.tabs').append(button); toolTabs.push(button.id);
+  button.addEventListener('click',() => { if(['topology','switch'].includes(key))renderTopology(); selectTool(button.id); });
+  button.addEventListener('keydown',event => {
+    let next;
+    if (['ArrowLeft','ArrowRight'].includes(event.key)) next = toolTabs[(toolTabs.indexOf(button.id)+(event.key === 'ArrowRight' ? 1 : toolTabs.length-1))%toolTabs.length];
+    if (event.key === 'Home') next = toolTabs[0];
+    if (event.key === 'End') next = toolTabs[toolTabs.length-1];
+    if (next) { event.preventDefault(); selectTool(next); get(next).focus(); }
+  });
+}
+// Expand individual IOS port names or bounded ranges for duplicate and profile overlap checks.
+function expandPorts(raw) {
+  const result = [];
+  for (const token of raw.split(',').map(s=>s.trim()).filter(Boolean)) {
+    const match = token.match(/^([A-Za-z]+\d+(?:\/\d+)*)(?:\s*-\s*(\d+))?$/);
+    if (!match) throw Error('Use an interface or range such as Gi0/1 or Fa0/1-4.');
+    const normalized = match[1].replace(/^GigabitEthernet/i,'Gi').replace(/^FastEthernet/i,'Fa').replace(/^TenGigabitEthernet/i,'Te').replace(/^Ethernet/i,'Eth').toLowerCase();
+    if (!match[2]) result.push(normalized);
+    else {
+      const parts = normalized.match(/^(.*?)(\d+)$/), first = Number(parts[2]), last = Number(match[2]);
+      if (last < first || last-first > 255) throw Error('Port range must ascend and contain at most 256 ports.');
+      for (let n=first; n<=last; n++) result.push(parts[1]+n);
+    }
+  }
+  if (!result.length) throw Error('Enter at least one interface.');
+  return result;
+}
+// Parse a named subnet using the existing canonical-network validator and subnet calculator.
+function subnetRecord(row) {
+  if (!/^\d{1,3}(?:\.\d{1,3}){3}\/\d{1,2}$/.test(row.cidr)) throw Error('Enter a network CIDR, e.g. 192.168.10.192/26.');
+  address(row.cidr,true);
+  const [ip,prefix] = row.cidr.split('/'); return calculateSubnet(ip,prefix);
+}
+// Validate shared addressing and physical assignments; distinct transit endpoints are intentionally valid.
+function topologyErrors(data=topology) {
+  const issues = [], names = {};
+  for (const kind of Object.keys(topoSchema)) {
+    const seen = new Set();
+    data[kind].forEach((row,i) => {
+      for(const [field,label,options] of topoSchema[kind]) if(Array.isArray(options) && !options.includes(row[field]))issues.push(kind+' row '+(i+1)+': select a valid '+label+'.');
+      const key = kind === 'vlans' ? row.id : ['interfaces','links'].includes(kind) ? '' : row.name;
+      if (!key && !['interfaces','links'].includes(kind)) issues.push(kind+' row '+(i+1)+': name / ID is required.');
+      if (key && seen.has(key)) issues.push(kind+': duplicate name / ID '+key+'.');
+      seen.add(key);
+    });
+    names[kind] = seen;
+  }
+  const subnets = new Map();
+  data.subnets.forEach(row => {
+    try {
+      const subnet = subnetRecord(row); subnets.set(row.name,subnet);
+      if (row.purpose === 'lan' && subnet.prefix > 30) throw Error('An ordinary LAN needs a prefix of /30 or shorter; use transit for /31.');
+      for (const field of ['gateway','start','end']) if (row[field]) {
+        const n = ipv4Number(row[field]);
+        if (n < subnet.firstUsable || n > subnet.lastUsable) throw Error(field+' is outside the usable subnet or uses its network/broadcast address.');
+      }
+      if (!!row.start !== !!row.end) throw Error('Set both DHCP allocation endpoints.');
+      if (row.start && ipv4Number(row.start) > ipv4Number(row.end)) throw Error('DHCP range must ascend.');
+    } catch(e) { issues.push('Subnet '+(row.name||'(unnamed)')+': '+e.message); }
+  });
+  const subnetList = [...subnets.entries()];
+  for (let i=0;i<subnetList.length;i++) for(let j=i+1;j<subnetList.length;j++) {
+    const [a,x] = subnetList[i], [b,y] = subnetList[j];
+    if (x.network <= y.last && y.network <= x.last) issues.push('Overlapping subnet definitions: '+a+' and '+b+'. Reuse one subnet for both transit endpoints.');
+  }
+  data.vlans.forEach(v => {
+    if (!/^\d+$/.test(v.id) || +v.id<1 || +v.id>4094) issues.push('VLAN '+v.id+': ID must be 1–4094.');
+    if (!subnets.has(v.subnet)) issues.push('VLAN '+v.id+': select an existing subnet.');
+  });
+  const assignments = new Set(), ips = new Map();
+  data.interfaces.forEach(row => {
+    const label = row.device+' '+row.name;
+    try {
+      if (!names.devices.has(row.device)) throw Error('select an existing device.');
+      for (const p of expandPorts(row.name)) {
+        const key = row.device+'/'+p;
+        if (assignments.has(key)) issues.push('Duplicate interface assignment: '+label+' overlaps '+p+'.');
+        assignments.add(key);
+      }
+      if (row.subnet && !subnets.has(row.subnet)) throw Error('selected subnet no longer exists.');
+      if (row.ip) {
+        const n = ipv4Number(row.ip), subnet = subnets.get(row.subnet);
+        if (ips.has(n)) issues.push('Duplicate interface IP '+row.ip+' on '+ips.get(n)+' and '+label+'.');
+        ips.set(n,label);
+        if (!subnet) throw Error('select a subnet for the interface IP.');
+        if(n < subnet.firstUsable || n > subnet.lastUsable) throw Error('IP is outside the selected usable subnet.');
+      }
+      if (['transit','svi'].includes(row.mode) && !row.ip) throw Error('routed transit / SVI needs an IP.');
+      if (['transit','svi'].includes(row.mode) && expandPorts(row.name).length!==1) throw Error('a routed assignment must name one interface.');
+      if (['access','svi'].includes(row.mode)) {
+        const vlan=data.vlans.find(v=>v.id===row.vlan);
+        if(!vlan)throw Error('select a defined VLAN.');
+        if(row.subnet!==vlan.subnet)throw Error('interface subnet must match the subnet assigned to VLAN '+row.vlan+'.');
+      }
+      if (row.security==='yes' && row.mode!=='access') throw Error('client-port security profile cannot be assigned to an uplink or routed port.');
+      if (row.trust==='yes' && !['trunk','access'].includes(row.mode)) throw Error('DHCP snooping trust belongs on a Layer 2 receiving interface.');
+      if (row.mode==='trunk') {
+        const allowed = parseVlans(row.allowed);
+        if (allowed.some(id=>!data.vlans.some(v=>v.id===String(id)))) throw Error('allowed VLANs must be defined in the VLAN table.');
+      }
+    } catch(e) { issues.push(label+': '+e.message); }
+  });
+  data.hosts.forEach(row => {
+    try {
+      const n = ipv4Number(row.ip), subnet = subnets.get(row.subnet);
+      if (!subnet) throw Error('select an existing subnet.');
+      if (n<subnet.firstUsable || n>subnet.lastUsable) throw Error('host is outside the selected usable subnet.');
+      if (ips.has(n)) throw Error('address duplicates '+ips.get(n)+'. Name that interface through its device instead.');
+      ips.set(n,row.name);
+      if (row.device && !names.devices.has(row.device)) throw Error('attached device does not exist.');
+      if (row.mac && !/^(?:[\da-f]{4}\.){2}[\da-f]{4}$/i.test(row.mac)) throw Error('use MAC format aaaa.bbbb.cccc.');
+    } catch(e) { issues.push('Host '+row.name+': '+e.message); }
+  });
+  const linked = new Set();
+  data.links.forEach((link,i) => {
+    try {
+      const ends = ['a','b'].map(side => {
+        const p = expandPorts(link[side+'Port']); if (p.length!==1) throw Error('each link endpoint needs one interface.');
+        const key = link[side+'Device']+'/'+p[0];
+        if (linked.has(key)) throw Error('interface already participates in another link: '+key);
+        linked.add(key);
+        const found = data.interfaces.find(row=>row.device===link[side+'Device'] && expandPorts(row.name).includes(p[0]));
+        if (!found) throw Error('missing interface assignment '+key);
+        return found;
+      });
+      if (ends[0]===ends[1]) throw Error('a link must connect two distinct interfaces.');
+      if (ends.every(row=>row.ip) && ends[0].subnet!==ends[1].subnet) throw Error('routed link endpoints must share one transit subnet.');
+    } catch(e) { issues.push('Link '+(i+1)+': '+e.message); }
+  });
+  return issues;
+}
+// Expand VLAN lists and ranges while rejecting typos rather than silently permitting all VLANs.
+function parseVlans(raw) {
+  const ids = new Set();
+  for (const token of raw.split(',').map(s=>s.trim())) {
+    const m = token.match(/^(\d{1,4})(?:-(\d{1,4}))?$/);
+    if (!m || +m[1]<1 || +(m[2]||m[1])>4094 || +(m[2]||m[1])<+m[1]) throw Error('Enter VLAN IDs / ranges such as 10,20-22.');
+    for(let n=+m[1];n<=+(m[2]||m[1]);n++) ids.add(n);
+  }
+  return [...ids].sort((a,b)=>a-b);
+}
+// Render either a manual text cell or a named reference selector while preserving broken references for correction.
+function topologyCell(kind,row,index,field,label,options) {
+  const attrs = ' data-kind="'+kind+'" data-index="'+index+'" data-field="'+field+'" aria-label="'+escapeHtml(kind+' row '+(index+1)+' '+label)+'"';
+  if (!options) return '<input'+attrs+' value="'+escapeHtml(row[field])+'">';
+  const choices = Array.isArray(options) ? options : topology[options].map(item=>item.name);
+  const values = ['']; choices.forEach(item=>{if(!values.includes(item))values.push(item);});
+  if(row[field] && !values.includes(row[field])) values.push(row[field]);
+  return '<select'+attrs+'>'+values.map(item=>'<option value="'+escapeHtml(item)+'"'+(item===row[field]?' selected':'')+'>'+escapeHtml(kind==='devices' && field==='kind' && item==='multilayer' ? 'Distribution switch' : (item || 'Select…'))+'</option>').join('')+'</select>';
+}
+// Create editable tables backed by one shared model, reused for switch port assignments.
+function topologyTable(kind,remove=true) {
+  const fields = topoSchema[kind];
+  return '<div class="tableScroll"><table><caption>'+escapeHtml(kind[0].toUpperCase()+kind.slice(1))+'</caption><thead><tr>'+fields.map(([,label])=>'<th scope="col">'+escapeHtml(label)+'</th>').join('')+(remove?'<th scope="col">Actions</th>':'')+'</tr></thead><tbody>'+topology[kind].map((row,index)=>'<tr>'+fields.map(([field,label,options])=>'<td>'+topologyCell(kind,row,index,field,label,options)+'</td>').join('')+(remove?'<td><button type="button" data-delete="'+kind+'" data-index="'+index+'" aria-label="Remove '+kind+' row '+(index+1)+'">Remove</button></td>':'')+'</tr>').join('')+'</tbody></table></div><button type="button" data-add="'+kind+'">Add '+kind.replace(/s$/,'')+'</button>';
+}
+// Rebuild tables only after structural changes so typing does not lose focus.
+function renderTopology() {
+  get('topologyTables').innerHTML = Object.keys(topoSchema).map(kind=>topologyTable(kind)).join('');
+  if (get('switchPorts')) get('switchPorts').innerHTML = topologyTable('interfaces');
+  refreshNamedValues(); renderTopologyIssues();
+}
+// Display every addressing issue and calculated LAN bounds, including automatic gateway exclusion.
+function renderTopologyIssues() {
+  const issues = topologyErrors();
+  get('topologyIssues').innerHTML = (issues.length?issues:['No addressing conflicts found.']).map(s=>'<li>'+escapeHtml(s)+'</li>').join('');
+  for(const row of topology.subnets) try {
+    const s = subnetRecord(row), li = document.createElement('li');
+    li.textContent = row.name+': network '+dottedAddress(s.network)+', broadcast '+(s.prefix>=31?'none':dottedAddress(s.last))+', usable '+dottedAddress(s.firstUsable)+'–'+dottedAddress(s.lastUsable)+', IOS wildcard '+dottedAddress(s.wildcard)+', ASA mask '+dottedAddress(s.mask)+(row.gateway?'. Gateway '+row.gateway+' is always excluded from generated DHCP pools.':'');
+    get('topologyIssues').append(li);
+  } catch {}
+}
+// Supply named hosts, interfaces and networks as explicit selectors alongside ordinary manual fields.
+function namedValues(hostsOnly=false) {
+  const result = topology.hosts.filter(row=>row.ip).map(row=>({label:row.name+' — '+row.ip,value:row.ip}));
+  topology.interfaces.filter(row=>row.ip).forEach(row=>result.push({label:row.device+' '+row.name+' — '+row.ip,value:row.ip}));
+  if(!hostsOnly) topology.subnets.forEach(row=>result.push({label:row.name+' — '+row.cidr,value:row.cidr}));
+  return result;
+}
+// Refresh all reference menus; selection explicitly copies a value, which remains editable.
+function refreshNamedValues() {
+  get('namedDevices').replaceChildren(...topology.devices.map(row=>new Option(row.name+' — '+(row.kind==='multilayer'?'Distribution switch':row.kind),row.name)));
+  for(const [id,hostsOnly] of [['namedHosts',true],['namedAddresses',false]]) {
+    get(id).replaceChildren(...namedValues(hostsOnly).map(row=>new Option(row.label,row.value)));
+  }
+  const targets = [...ruleRows.flatMap(row=>[row.fields.src,row.fields.dst]),get('packetSrc'),get('packetDst'),get('subnetIp'),...document.querySelectorAll('[data-named]')];
+  for(const input of targets) {
+    if (input.dataset.namedMenu) continue;
+    const menu = document.createElement('select'); menu.className = 'namedMenu'; menu.setAttribute('aria-label','Choose named value for '+(input.closest('label')?.childNodes[0]?.textContent?.trim() || input.id));
+    input.dataset.namedMenu = 'yes'; input.insertAdjacentElement('afterend',menu);
+    menu.dataset.target = input.id;
+    menu.addEventListener('change',() => {
+      if (!menu.value) return;
+      const chosen = menu.value;
+      if (input.id==='subnetIp' && chosen.includes('/')) { const [ip,mask]=chosen.split('/'); input.value=ip; get('subnetMask').value=mask; renderSubnet(); }
+      else input.value=chosen;
+      menu.value=''; input.dispatchEvent(new Event('input',{bubbles:true}));
+    });
+  }
+  document.querySelectorAll('.namedMenu').forEach(menu => {
+    const target=menu.dataset.target;
+    const hostsOnly = !(/^(?:src|dst)(?:-\d+)?$|^routeprefix/.test(target) || ['subnetIp','manualNetwork','adminSource','filterSource'].includes(target));
+    const old = menu.value; menu.replaceChildren(new Option('Choose named value (optional)…',''),...namedValues(hostsOnly).map(row=>new Option(row.label,row.value))); menu.value=old;
+  });
+}
+// Load a complete small lab using DSW (Distribution Switch) naming, protecting existing topology with confirmation.
+// Retain the internal multilayer role and field keys so existing topology backups remain compatible.
+function loadPracticalExample() {
+  if(Object.values(topology).some(rows=>rows.length) && !confirm('Replace the populated topology with the practical example? Export first to retain it.')) return;
+  Object.assign(topology,{
+    devices:[{name:'ASW1',kind:'access'},{name:'DSW1',kind:'multilayer'},{name:'R1',kind:'ios'}],
+    subnets:[{name:'VLAN 10',cidr:'192.168.10.192/26',gateway:'192.168.10.254',start:'192.168.10.193',end:'192.168.10.254',purpose:'lan'},{name:'Transit',cidr:'10.0.0.0/30',gateway:'',start:'',end:'',purpose:'transit'},{name:'Server LAN',cidr:'10.1.1.0/24',gateway:'10.1.1.1',start:'',end:'',purpose:'lan'}],
+    vlans:[{id:'10',name:'CLIENTS',subnet:'VLAN 10'}],
+    interfaces:[{device:'ASW1',name:'Fa0/1-4',ip:'',subnet:'VLAN 10',mode:'access',vlan:'10',allowed:'',security:'yes',trust:'no',arpTrust:'no'},{device:'ASW1',name:'Gi0/1',ip:'',subnet:'',mode:'trunk',vlan:'',allowed:'10',security:'no',trust:'review',arpTrust:'no'},{device:'DSW1',name:'Gi0/1',ip:'',subnet:'',mode:'trunk',vlan:'',allowed:'10',security:'no',trust:'review',arpTrust:'no'},{device:'DSW1',name:'Vlan10',ip:'192.168.10.254',subnet:'VLAN 10',mode:'svi',vlan:'10',allowed:'',security:'no',trust:'no',arpTrust:'no'},{device:'DSW1',name:'Gi0/2',ip:'10.0.0.1',subnet:'Transit',mode:'transit',vlan:'',allowed:'',security:'no',trust:'no',arpTrust:'no'},{device:'R1',name:'Gi0/0',ip:'10.0.0.2',subnet:'Transit',mode:'transit',vlan:'',allowed:'',security:'no',trust:'no',arpTrust:'no'},{device:'R1',name:'Gi0/1',ip:'10.1.1.1',subnet:'Server LAN',mode:'transit',vlan:'',allowed:'',security:'no',trust:'no',arpTrust:'no'}],
+    links:[{aDevice:'ASW1',aPort:'Gi0/1',bDevice:'DSW1',bPort:'Gi0/1'},{aDevice:'DSW1',aPort:'Gi0/2',bDevice:'R1',bPort:'Gi0/0'}],
+    hosts:[{name:'Server LAN host',ip:'10.1.1.10',subnet:'Server LAN',device:'',port:'',mac:'',allocation:'static'},{name:'Admin PC',ip:'192.168.10.193',subnet:'VLAN 10',device:'ASW1',port:'Fa0/1',mac:'0011.2233.4455',allocation:'static'}]
+  });
+  get('topologyStatus').textContent = 'Practical example loaded. Review DHCP trust on each switch uplink before enabling snooping.';
+  renderTopology(); notifyTopologyChange();
+}
+// Recompute dependent tools after shared edits, while keeping each tool independently usable.
+function notifyTopologyChange() {
+  refreshNamedValues(); renderTopologyIssues();
+  if(typeof renderSwitch==='function') renderSwitch();
+  if(typeof renderRouting==='function') renderRouting();
+  if(typeof renderVerification==='function') renderVerification();
+}
+// Apply table edits to the common model; structural edits rebuild the relevant tables.
+function handleTopologyEvent(event) {
+  const input = event.target.closest('[data-kind]');
+  if(input) { const row=topology[input.dataset.kind][Number(input.dataset.index)];row[input.dataset.field]=input.value.trim();
+    if(input.dataset.kind==='interfaces' && input.dataset.field==='vlan') {const vlan=topology.vlans.find(v=>v.id===row.vlan);if(vlan) {row.subnet=vlan.subnet;document.querySelectorAll('select[data-kind="interfaces"][data-index="'+input.dataset.index+'"][data-field="subnet"]').forEach(menu=>menu.value=row.subnet);}}
+    notifyTopologyChange(); return; }
+  const add = event.target.closest('[data-add]'), remove = event.target.closest('[data-delete]');
+  if(add && event.type==='click') {
+    const kind=add.dataset.add, row=Object.fromEntries(topoSchema[kind].map(([field,,options])=>[field,Array.isArray(options)?options[0]:'']));
+    topology[kind].push(row); renderTopology(); notifyTopologyChange();
+  }
+  if(remove && event.type==='click') {topology[remove.dataset.delete].splice(Number(remove.dataset.index),1); renderTopology(); notifyTopologyChange();}
+}
+get('topologyTables').addEventListener('change',handleTopologyEvent);
+get('topologyTables').addEventListener('click',handleTopologyEvent);
+get('loadExample').addEventListener('click',loadPracticalExample);
+// Download a local JSON backup without a server or external dependency.
+get('exportTopology').addEventListener('click',() => {
+  const url=URL.createObjectURL(new Blob([JSON.stringify(Object.fromEntries(Object.keys(topoSchema).map(kind=>[kind,topology[kind].map(row=>Object.fromEntries(topoSchema[kind].map(([field])=>[field,row[field]??''])))])),null,2)],{type:'application/json'}));
+  const a=document.createElement('a'); a.href=url; a.download='cisco-topology.json'; a.click(); setTimeout(()=>URL.revokeObjectURL(url),1000);
+});
+// Validate imported shape and confirm replacement before accepting a local backup.
+get('importTopology').addEventListener('change',async event => {
+  try {
+    const file=event.target.files[0]; if(!file)return;
+    const data=JSON.parse(await file.text());
+    for(const kind of Object.keys(topoSchema)) {
+      if(!Array.isArray(data[kind]) || data[kind].length>500) throw Error('Invalid or oversized '+kind+' table.');
+      data[kind]=data[kind].map(row=>Object.fromEntries(topoSchema[kind].map(([field])=>{if(typeof row[field]!=='string') throw Error('Missing text field '+field); return [field,row[field]];})));
+    }
+    if(Object.values(topology).some(rows=>rows.length) && !confirm('Replace the populated topology with this backup?'))return;
+    Object.assign(topology,data); renderTopology(); notifyTopologyChange(); get('topologyStatus').textContent='Topology imported. Review the addressing checks below.';
+  } catch(e) { get('topologyStatus').textContent='Import failed: '+e.message; }
+  finally {event.target.value='';}
+});
+get('addRule').addEventListener('click',refreshNamedValues);
+addToolTab('topology','Topology'); renderTopology();
+
+
+let switchPlan = null, relayPlan = null;
+// Reject command injection and malformed IOS identifiers before creating any command blocks.
+function cliName(raw,label='Name') {
+  if(!/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(raw)) throw Error(label+' must start with a letter and contain letters, digits, dots, underscores or hyphens.');
+  return raw;
+}
+// Read all switch feature selections into a plain object for deterministic generation and testing.
+function switchOptions() {
+  const options = Object.fromEntries(['accessDevice','mlsDevice','dhcpDevice','dhcpServer','violation','dhcpRate'].map(k=>[k,value(k)]));
+  for(const key of ['PortSecurity','Sticky','Snooping','Portfast','Bpdu','Unused','Dhcp']) options[key.toLowerCase()]=get('enable'+key).checked;
+  if(get('enableIpsg')) {options.ipsg=get('enableIpsg').checked; options.dai=get('enableDai').checked;}
+  options.useTopology=value('switchSource')!=='manual';
+  return options;
+}
+// Build the same topology model from standalone fields so the tool works without a shared project.
+function standaloneTopology(options) {
+  const vlan=value('manualVlan'), subnet='Manual LAN', allowed=vlan;
+  const trust=(device,name) => {
+    if(!get('manualTrustReviewed').checked)return 'review';
+    const list=value(device===options.accessDevice?'manualTrustAccess':'manualTrustMls');
+    const assigned=expandPorts(name),trusted=list?expandPorts(list):[],matched=assigned.filter(p=>trusted.includes(p));
+    if(matched.length && matched.length!==assigned.length)throw Error('Split trusted server ports from client ranges before choosing DHCP trust.');
+    return matched.length?'yes':'no';
+  };
+  const iface=(device,name,mode,ip='',security='no')=>({device,name,mode,ip,subnet:mode==='svi'||mode==='access'?subnet:'',vlan:mode==='svi'||mode==='access'?vlan:'',allowed:mode==='trunk'?allowed:'',security,trust:trust(device,name),arpTrust:'no'});
+  const data={devices:[{name:options.accessDevice,kind:'access'},{name:options.mlsDevice,kind:'multilayer'},{name:options.dhcpDevice,kind:'ios'}],subnets:[{name:subnet,cidr:value('manualNetwork'),gateway:value('manualGateway'),start:value('manualStart'),end:value('manualEnd'),purpose:'lan'}],vlans:[{id:vlan,name:'CLIENTS',subnet}],interfaces:[],hosts:[],links:[]};
+  // Carry known static reservations into an independent manual LAN instead of accidentally leasing their addresses.
+  data.hosts=topology.hosts.filter(host=>matchesAddress(value('manualNetwork'),host.ip)).map(host=>({...host,subnet,device:host.device===options.accessDevice?host.device:''}));
+  data.interfaces.push(iface(options.accessDevice,value('manualAccess'),'access','','yes'));
+  for(const [device,field] of [[options.accessDevice,'manualTrunks'],[options.mlsDevice,'manualMlsTrunks']]) if(value(field)) for(const p of expandPorts(value(field))) data.interfaces.push(iface(device,p,'trunk'));
+  data.interfaces.push({...iface(options.mlsDevice,'Vlan'+vlan,'svi',value('manualGateway')),trust:'no'});
+  if(value('manualUnused'))data.interfaces.push(iface(options.accessDevice,value('manualUnused'),'unused'));
+  // Every manually trusted port must be assigned, preventing a typo from silently omitting trust.
+  for(const [device,field] of [[options.accessDevice,'manualTrustAccess'],[options.mlsDevice,'manualTrustMls']]) if(value(field)) for(const p of expandPorts(value(field))) {
+    if(!data.interfaces.some(row=>row.device===device && expandPorts(row.name).includes(p)))throw Error('Trusted port '+device+' '+p+' needs an explicit assignment.');
+  }
+  return data;
+}
+// Merge DHCP exclusions, including allocation boundaries, gateways, static hosts and infrastructure IPs.
+function dhcpExclusions(row,data) {
+  const subnet=subnetRecord(row), intervals=[];
+  if(!row.start || !row.end)throw Error('Subnet '+row.name+': enter DHCP first and last addresses.');
+  const start=ipv4Number(row.start),end=ipv4Number(row.end);
+  if(start>subnet.firstUsable)intervals.push([subnet.firstUsable,start-1]);
+  if(end<subnet.lastUsable)intervals.push([end+1,subnet.lastUsable]);
+  const reserved=[row.gateway,...data.interfaces.filter(i=>i.subnet===row.name).map(i=>i.ip),...data.hosts.filter(h=>h.subnet===row.name && h.allocation==='static').map(h=>h.ip)].filter(Boolean);
+  reserved.forEach(ip=>intervals.push([ipv4Number(ip),ipv4Number(ip)]));
+  intervals.sort((a,b)=>a[0]-b[0]); const merged=[];
+  for(const interval of intervals) {const last=merged[merged.length-1];if(last && interval[0]<=last[1]+1)last[1]=Math.max(last[1],interval[1]);else merged.push([...interval]);}
+  const excluded=merged.reduce((sum,[a,b])=>sum+Math.max(0,Math.min(b,end)-Math.max(a,start)+1),0);
+  if(excluded>=end-start+1)throw Error('Subnet '+row.name+': no DHCP allocation remains after reserved addresses.');
+  return merged.map(([a,b])=>'ip dhcp excluded-address '+dottedAddress(a)+(a===b?'':' '+dottedAddress(b)));
+}
+// Generate device-separated IOS configuration from validated assignments and explicit feature selections.
+function buildSwitchPlan(options,data) {
+  const issues=topologyErrors(data); if(issues.length)throw Error(issues.join('\n'));
+  const o=options;
+  ['accessDevice','mlsDevice','dhcpDevice'].forEach(k=>cliName(o[k],k)); ipv4Number(o.dhcpServer);
+  if(new Set([o.accessDevice,o.mlsDevice,o.dhcpDevice]).size!==3)throw Error('Use separate device names for the access switch, distribution switch and IOS DHCP server.');
+  for(const [key,role] of [['accessDevice','access'],['mlsDevice','multilayer'],['dhcpDevice','ios']]) if(!data.devices.some(d=>d.name===o[key] && d.kind===role))throw Error(o[key]+' must be defined with role '+(role==='multilayer'?'distribution switch':role)+'.');
+  if(o.sticky && !o.portsecurity)throw Error('Enable port security before selecting sticky learning.');
+  if(o.bpdu && !o.portfast)throw Error('Select PortFast alongside BPDU Guard on endpoint profiles.');
+  if(o.dhcpRate && (!/^\d+$/.test(o.dhcpRate) || +o.dhcpRate<1 || +o.dhcpRate>2048))throw Error('DHCP rate must be 1–2048 packets/s, subject to platform limits.');
+  if(o.dhcpRate && !o.snooping)throw Error('Enable DHCP snooping before setting its client-port rate limit.');
+  if((o.ipsg||o.dai) && !get('bindingReviewed').checked)throw Error('Review and enter static endpoint bindings in Routing & Management before enabling IPSG / DAI.');
+  if((o.ipsg||o.dai) && !o.snooping)throw Error('Enable DHCP snooping before selecting binding-dependent IP Source Guard / DAI.');
+  if(!['restrict','protect','shutdown'].includes(o.violation))throw Error('Select a port-security violation mode.');
+  const blocks=[], checks=[], warnings=[], vlans=data.vlans.map(v=>v.id).join(',');
+  if(!vlans)throw Error('Define at least one VLAN.');
+  data.vlans.forEach(v=>cliName(v.name,'VLAN name'));
+  const selected=[o.accessDevice,o.mlsDevice];
+  for(const device of selected) {
+    const ports=data.interfaces.filter(row=>row.device===device), lines=['configure terminal'];
+    data.vlans.forEach(v=>lines.push('vlan '+v.id,' name '+v.name,'exit'));
+    if(device===o.mlsDevice)lines.push('ip routing');
+    if(o.snooping) {
+      const unanswered=ports.filter(p=>['access','trunk'].includes(p.mode) && !['yes','no'].includes(p.trust));
+      if(unanswered.length)throw Error(device+': answer which interfaces receive legitimate DHCP replies: '+unanswered.map(p=>p.name).join(', '));
+      lines.push('ip dhcp snooping','ip dhcp snooping vlan '+vlans);
+      if(!ports.some(p=>p.trust==='yes'))warnings.push(device+': no DHCP reply ports trusted; confirm this device receives replies locally or DHCP will fail.');
+    }
+    if(o.dai)lines.push('ip arp inspection vlan '+vlans);
+    // Static endpoints require explicit bindings before applying controls that rely on DHCP snooping.
+    const protectedSubnets=new Set(ports.filter(p=>p.mode==='access' && p.security==='yes').map(p=>p.subnet));
+    const statics=data.hosts.filter(h=>h.allocation==='static' && protectedSubnets.has(h.subnet));
+    if(o.ipsg||o.dai) for(const host of statics) {
+      if(host.device!==device || !host.port || !host.mac)throw Error('Static host '+host.name+': enter attached access switch, client port and MAC before enabling IPSG / DAI.');
+      const attached=ports.find(p=>p.mode==='access' && p.security==='yes' && expandPorts(p.name).includes(expandPorts(host.port)[0]));
+      if(!attached || expandPorts(host.port).length!==1)throw Error('Static host '+host.name+': binding must reference one assigned endpoint port.');
+      if(o.ipsg)lines.push('ip source binding '+host.mac+' vlan '+attached.vlan+' '+host.ip+' interface '+host.port);
+    }
+    if(o.dai && statics.length) {
+      for(const vlan of data.vlans) {
+        const hosts=statics.filter(h=>h.subnet===vlan.subnet);if(!hosts.length)continue;
+        lines.push('arp access-list STATIC_ARP_'+vlan.id);hosts.forEach(h=>lines.push(' permit ip host '+h.ip+' mac host '+h.mac));lines.push('exit');
+        // Without the static keyword, other ARP claims still fall back to snooping bindings in this VLAN.
+        lines.push('ip arp inspection filter STATIC_ARP_'+vlan.id+' vlan '+vlan.id);
+      }
+    }
+    for(const row of ports) {
+      const count=expandPorts(row.name).length, single=expandPorts(row.name)[0];
+      if(row.mode==='svi' && single!=='vlan'+row.vlan)throw Error(device+': SVI name must be Vlan'+row.vlan+'.');
+      lines.push((count>1?'interface range ':'interface ')+row.name);
+      if(row.mode==='access')lines.push(' switchport mode access',' switchport access vlan '+row.vlan);
+      if(row.mode==='trunk')lines.push(' switchport mode trunk',' switchport trunk allowed vlan '+parseVlans(row.allowed).join(','));
+      if(row.mode==='svi'||row.mode==='transit') {
+        const subnet=data.subnets.find(s=>s.name===row.subnet), s=subnetRecord(subnet);
+        if(row.mode==='transit')lines.push(' no switchport');
+        lines.push(' ip address '+row.ip+' '+dottedAddress(s.mask));
+        if(row.mode==='svi') {
+          if(subnet.gateway!==row.ip)throw Error(device+' '+row.name+': SVI IP must match the selected subnet gateway.');
+          if(o.dhcp && !matchesAddress(subnet.cidr,o.dhcpServer))lines.push(' ip helper-address '+o.dhcpServer);
+        }
+      }
+      const endpoint=row.mode==='access' && row.security==='yes';
+      if(endpoint && row.trust==='yes')throw Error(device+' '+row.name+': a client security profile cannot receive trusted server replies.');
+      if(endpoint && o.portsecurity) {
+        lines.push(' switchport port-security',' switchport port-security maximum 1',' switchport port-security violation '+o.violation);
+        if(o.sticky)lines.push(' switchport port-security mac-address sticky');
+      }
+      if(endpoint && o.portfast)lines.push(' spanning-tree portfast');
+      if(endpoint && o.bpdu)lines.push(' spanning-tree bpduguard enable');
+      if(['trunk','access'].includes(row.mode)) {
+        if(o.snooping && row.trust==='yes')lines.push(' ip dhcp snooping trust');
+        if(o.snooping && endpoint && o.dhcpRate)lines.push(' ip dhcp snooping limit rate '+o.dhcpRate);
+        if(o.ipsg && endpoint)lines.push(' ip verify source');
+        if(o.dai && row.arpTrust==='yes') {
+          if(endpoint)throw Error(device+' '+row.name+': do not mark an inspected endpoint trusted for ARP.');
+          lines.push(' ip arp inspection trust');
+        }
+      }
+      if(row.mode==='unused') { if(o.unused)lines.push(' shutdown'); else {lines.push('! Unused assignment selected; shutdown option is off.');} }
+      else lines.push(' no shutdown');
+      lines.push('exit');
+    }
+    lines.push('end'); blocks.push({title:device+' — '+(device===o.accessDevice?'access switch':'distribution switch'),text:lines.join('\n')});
+    checks.push([device,'show vlan brief\nshow interfaces trunk','Access VLANs and allowed trunk VLANs agree at both ends.','Check port assignment, link state and the peer trunk.']);
+    if(device===o.mlsDevice)checks.push([device,'show ip interface brief\nshow ip route','Client SVIs are up/up, with connected VLAN and transit routes.','Check VLAN existence, active member ports and ip routing.']);
+    if(o.snooping)checks.push([device,'show ip dhcp snooping\nshow ip dhcp snooping binding','Only confirmed reply ports are trusted; a fresh DHCP client creates a binding.','Check trust on every receiving hop, VLAN list, Option 82 handling and server path.']);
+    if(o.portsecurity)checks.push([device,'show port-security\nshow port-security interface <CLIENT_PORT>','Learn one allowed MAC, then introduce a second: Security Violation Count increases with restrict/shutdown. Protect drops silently and does not increment this counter.','Check maximum, sticky MACs and violation mode; shutdown may err-disable the port.']);
+    if(o.dhcpRate)checks.push([device,'show ip dhcp snooping\nshow interfaces status\nshow logging','Endpoint rate limit is '+o.dhcpRate+' packets/s; exceeding it can err-disable the port.','Check configured rate, legitimate bursts and platform err-disable recovery policy.']);
+    if(o.portfast||o.bpdu)checks.push([device,'show spanning-tree interface <CLIENT_PORT> detail\nshow interfaces status','Endpoint is an edge port; a received BPDU triggers BPDU Guard when selected.','Check endpoint classification and err-disabled state before reconnecting a switch.']);
+    if(o.unused)checks.push([device,'show interfaces status\nshow running-config','Only explicitly selected unused ports are administratively shut down.','Compare the unused list with actual cabling before enabling a port.']);
+    if(o.ipsg)checks.push([device,'show ip verify source\nshow ip source binding','Expected source IP works on its bound port; an unexpected source is blocked.','Check DHCP binding or static MAC/IP/VLAN/port binding before retesting.']);
+    if(o.dai)checks.push([device,'show ip arp inspection\nshow ip arp inspection statistics\nshow arp access-list','Valid ARP works; forged IP/MAC ARP increments drop statistics.','Check static ARP ACL, snooping bindings and separately selected infrastructure trust.']);
+  }
+  if(o.dhcp) {
+    const lines=['configure terminal','service dhcp'];
+    for(const v of data.vlans) {
+      const row=data.subnets.find(s=>s.name===v.subnet), subnet=subnetRecord(row);
+      if(!row.gateway)throw Error('DHCP subnet '+row.name+' needs a default gateway.');
+      if(!data.interfaces.some(p=>p.device===o.mlsDevice && p.mode==='svi' && p.vlan===v.id))throw Error('Define client-facing SVI Vlan'+v.id+' on '+o.mlsDevice+'.');
+      lines.push(...dhcpExclusions(row,data),'ip dhcp pool VLAN_'+v.id,' network '+dottedAddress(subnet.network)+' '+dottedAddress(subnet.mask),' default-router '+row.gateway,'exit');
+    }
+    for(const row of data.interfaces.filter(p=>p.device===o.dhcpDevice && p.ip)) {
+      const s=subnetRecord(data.subnets.find(n=>n.name===row.subnet));
+      lines.push('interface '+row.name,' ip address '+row.ip+' '+dottedAddress(s.mask),' no shutdown','exit');
+    }
+    lines.push('end'); blocks.push({title:o.dhcpDevice+' — IOS DHCP server',text:lines.join('\n')});
+    if(!data.interfaces.some(p=>p.device===o.dhcpDevice && p.ip===o.dhcpServer))warnings.push('DHCP server IP '+o.dhcpServer+' is not assigned to '+o.dhcpDevice+' in the entered topology. Configure its reachable interface / loopback before using these pools.');
+    checks.push([o.dhcpDevice,'show ip dhcp pool\nshow ip dhcp binding\nshow ip dhcp conflict','Pools use the requested subnet; gateway and static reservations are excluded.','Check exclusions, available leases and the server return route to each client subnet.']);
+    checks.push(['Fresh client','PC: Desktop → IP Configuration → DHCP (or ipconfig /release then ipconfig /renew)','Client receives an address within its allocation, correct /26 mask and gateway; no gateway lease.','Inspect DORA in Simulation / packet capture: broadcast, relay request, relay reply, client reply.']);
+    checks.push(['Renewing client','PC: ipconfig /renew','Addressed client sends UDP 68 → server UDP 67; lease renews.','Test the direct unicast renewal separately from the broadcast/relay path and check return ACLs.']);
+  }
+  return {blocks,checks,warnings};
+}
+// Render independent, labelled command areas with clipboard fallback that also works under file://.
+function commandBlocks(container,blocks,prefix) {
+  container.replaceChildren();
+  blocks.forEach((block,index)=> {
+    const section=document.createElement('section'), heading=document.createElement('h3'), output=document.createElement('textarea'), button=document.createElement('button'),status=document.createElement('p');
+    heading.textContent=block.title; output.value=block.text; output.readOnly=true; output.rows=Math.min(18,Math.max(4,block.text.split('\n').length)); output.className='command'; output.id=prefix+'-'+index; output.setAttribute('aria-label',block.title);
+    button.type='button'; button.textContent='Copy '+block.title; status.setAttribute('role','status');
+    button.addEventListener('click',async()=>{try {await navigator.clipboard.writeText(output.value);status.textContent='Copied.';}catch{output.focus();output.select();status.textContent='Selected. Press Ctrl+C or Command+C to copy.';}});
+    section.append(heading,output,button,status); container.append(section);
+  });
+}
+// Clear stale configuration on any invalid switch option or topology edit.
+function renderSwitch() {
+  switchPlan=null;
+  try {
+    const options=switchOptions(), data=options.useTopology && topology.devices.length?topology:standaloneTopology(options);
+    switchPlan=buildSwitchPlan(options,data); commandBlocks(get('switchOutputs'),switchPlan.blocks,'switchConfig');
+    get('switchStatus').textContent='Configuration ready. '+switchPlan.warnings.join(' ');
+  } catch(e) {get('switchOutputs').replaceChildren();get('switchStatus').textContent='Cannot generate: '+e.message;}
+  if(typeof renderVerification==='function')renderVerification();
+}
+// Preview the individual DHCP legs at the selected firewall before allowing ACL generation.
+function renderDhcpLegs() {
+  relayPlan=null; get('relayOutputs').replaceChildren();
+  try {
+    const relay=value('relaySource'),server=value('dhcpServer'),client=value('relayClient'); [relay,server,client].forEach(ipv4Number);
+    const legs=[['Initial Discover','0.0.0.0','68','255.255.255.255','67','Client → local LAN; not a routed firewall leg'],['Relayed request',relay,'67',server,'67','Relay side → server side'],['Server to relay',server,'67',relay,'67','Server side → relay side'],['Relay to client',relay,'67','255.255.255.255','68','Local LAN delivery; client unicast is also possible'],['Direct renewal',client,'68',server,'67','Client side → server side'],['Direct renewal reply',server,'67',client,'68','Server side → client side']];
+    get('dhcpLegs').innerHTML='<div class="tableScroll"><table><caption>Observed DHCP legs (UDP)</caption><thead><tr><th>Leg</th><th>Source</th><th>Destination</th><th>Direction</th></tr></thead><tbody>'+legs.map(([label,src,sp,dst,dp,dir])=>'<tr><td>'+escapeHtml(label)+'</td><td>'+src+':'+sp+'</td><td>'+dst+':'+dp+'</td><td>'+dir+'</td></tr>').join('')+'</tbody></table></div>';
+    get('relayStatus').textContent='Review each leg, then confirm the observed relay source.';
+  } catch(e) {get('dhcpLegs').textContent=e.message;get('relayStatus').textContent='Enter valid concrete observed addresses.';}
+}
+// Create separate forward and reverse ACLs only after explicit confirmation of the displayed packet legs.
+function generateRelayAcl() {
+  try {
+    if(!get('relayConfirmed').checked)throw Error('Confirm the observed relay source and DHCP addresses first.');
+    const r=value('relaySource'),s=value('dhcpServer'),c=value('relayClient');[r,s,c].forEach(ipv4Number);
+    const asa=value('relayPlatform')==='asa';
+    const make=(name,entries)=>asa?entries.map(([src,sp,dst,dp])=>'access-list '+name+' extended permit udp host '+src+' eq '+sp+' host '+dst+' eq '+dp).join('\n'):['ip access-list extended '+name,...entries.map(([src,sp,dst,dp])=>' permit udp host '+src+' eq '+sp+' host '+dst+' eq '+dp),'exit'].join('\n');
+    relayPlan={blocks:[{title:'Forward DHCP entries — relay/client toward server',text:make('DHCP_TO_SERVER',[[r,67,s,67],[c,68,s,67]])},{title:'Return DHCP entries — server toward relay/client',text:make('DHCP_FROM_SERVER',[[s,67,r,67],[s,67,c,68]])}]};
+    commandBlocks(get('relayOutputs'),relayPlan.blocks,'relayConfig');get('relayStatus').textContent='Entries generated for the confirmed observed addresses. Review existing ACL order and interface direction before adding or applying them.';
+  } catch(e) {relayPlan=null;get('relayOutputs').replaceChildren();get('relayStatus').textContent=e.message;}
+}
+get('switchPorts').addEventListener('change',handleTopologyEvent);
+get('switchPorts').addEventListener('click',handleTopologyEvent);
+get('generateSwitch').addEventListener('click',renderSwitch);
+get('generateRelayAcl').addEventListener('click',generateRelayAcl);
+// Revoke DHCP confirmation when an observed address or syntax changes to prevent stale approvals.
+get('switchPanel').addEventListener('input',event=>{
+  if(event.target.closest('[data-kind]'))return;
+  if(['relaySource','relayClient','relayPlatform','dhcpServer'].includes(event.target.id)){get('relayConfirmed').checked=false;renderDhcpLegs();}
+  renderSwitch();
+});
+get('switchPanel').addEventListener('change',event=>{
+  if(event.target.closest('[data-kind]'))return;
+  if(['relaySource','relayClient','relayPlatform','dhcpServer'].includes(event.target.id)){get('relayConfirmed').checked=false;renderDhcpLegs();}
+  renderSwitch();
+});
+addToolTab('switch','Switch & DHCP'); renderTopology(); renderSwitch(); renderDhcpLegs();
+
+
+let routeEntries = [{device:'DSW1',platform:'ios',prefix:'10.1.1.0/24',next:'10.0.0.2',iface:''},{device:'R1',platform:'ios',prefix:'192.168.10.192/26',next:'10.0.0.1',iface:''}];
+let routingPlan=null;
+// Render editable route rows independently of the topology so manual routing remains available.
+function renderRouteRows() {
+  const fields=[['device','Device'],['platform','Syntax'],['prefix','Destination CIDR'],['next','Next-hop IPv4'],['iface','ASA nameif (ASA only)']];
+  get('routeRows').innerHTML='<div class="tableScroll"><table><caption>Static routes</caption><thead><tr>'+fields.map(([,label])=>'<th>'+label+'</th>').join('')+'<th>Actions</th></tr></thead><tbody>'+routeEntries.map((row,i)=>'<tr>'+fields.map(([key,label])=>'<td>'+(key==='platform'?'<select data-route="'+i+'" data-field="platform" aria-label="Route '+(i+1)+' syntax"><option value="ios"'+(row.platform==='ios'?' selected':'')+'>IOS</option><option value="asa"'+(row.platform==='asa'?' selected':'')+'>ASA</option></select>':'<input'+(key==='device'?' list="namedDevices"':'')+' id="route'+key+i+'" data-route="'+i+'" data-field="'+key+'"'+(['prefix','next'].includes(key)?' data-named':'')+' aria-label="Route '+(i+1)+' '+label+'" value="'+escapeHtml(row[key])+'">')+'</td>').join('')+'<td><button type="button" data-remove-route="'+i+'" aria-label="Remove route '+(i+1)+'">Remove</button></td></tr>').join('')+'</tbody></table></div>';
+  refreshNamedValues();
+}
+// Generate static route syntax with canonical prefixes and a concrete unicast next hop.
+function staticRoute(row) {
+  cliName(row.device,'Route device');
+  if(!['ios','asa'].includes(row.platform))throw Error('Route syntax must be IOS or ASA.');
+  const subnet=subnetRecord({cidr:row.prefix});
+  const next=ipv4Number(row.next);
+  if(next===0 || next>=3758096384 || row.next.startsWith('127.'))throw Error('Use a unicast next-hop IPv4 address.');
+  if(row.platform==='asa') {
+    if(!/^[A-Za-z][A-Za-z0-9_.-]*$/.test(row.iface))throw Error('ASA routes require a single interface nameif.');
+    return 'route '+row.iface+' '+dottedAddress(subnet.network)+' '+dottedAddress(subnet.mask)+' '+row.next;
+  }
+  return 'ip route '+dottedAddress(subnet.network)+' '+dottedAddress(subnet.mask)+' '+row.next;
+}
+// Follow only entered connected networks and longest-prefix static routes, reporting the exact missing hop.
+function traceRoutePath(source,destination,data,routes) {
+  const sourceNumber=ipv4Number(source), destNumber=ipv4Number(destination), path=[source], seen=new Set();
+  const connected=data.subnets.filter(row=>{const s=subnetRecord(row);return sourceNumber>=s.network && sourceNumber<=s.last;}).sort((a,b)=>subnetRecord(b).prefix-subnetRecord(a).prefix);
+  const first=connected[0];
+  if(!first)return path.concat('Missing hop: source subnet / gateway is not entered.').join(' → ');
+  if(matchesAddress(first.cidr,destination))return path.concat(first.name,destination+' (same subnet; Layer 2 delivery not verified)').join(' → ');
+  const local=data.interfaces.find(p=>p.ip===source);
+  let current=local?.device;
+  if(!current) {
+    if(!first.gateway)return path.concat('Missing hop: gateway for '+first.name+'.').join(' → ');
+    const gateway=data.interfaces.find(p=>p.ip===first.gateway);
+    if(!gateway)return path.concat('Missing hop: gateway '+first.gateway+' has no entered device interface.').join(' → ');
+    current=gateway.device;path.push(first.gateway);
+  }
+  for(let hop=0;hop<32;hop++) {
+    if(seen.has(current))return path.concat(current,'Routing loop detected.').join(' → ');
+    seen.add(current);path.push(current);
+    const interfaces=data.interfaces.filter(p=>p.device===current && p.ip);
+    const direct=interfaces.find(p=>{const row=data.subnets.find(s=>s.name===p.subnet);return row && matchesAddress(row.cidr,destination);});
+    if(direct)return path.concat(direct.subnet,destination+' (connected IP path; Layer 2 delivery not verified)').join(' → ');
+    const candidates=routes.filter(r=>r.device===current && matchesAddress(r.prefix,destination)).sort((a,b)=>subnetRecord({cidr:b.prefix}).prefix-subnetRecord({cidr:a.prefix}).prefix);
+    if(!candidates.length)return path.concat('Missing hop: '+current+' has no entered route to '+destination+'.').join(' → ');
+    const route=candidates[0], outgoing=interfaces.find(p=>{const row=data.subnets.find(s=>s.name===p.subnet);return row && matchesAddress(row.cidr,route.next);});
+    if(!outgoing)return path.concat('Missing hop: '+current+' has no on-link interface for next hop '+route.next+' (recursive routes are not resolved).').join(' → ');
+    const peer=data.interfaces.find(p=>p.ip===route.next && p.device!==current);
+    if(!peer)return path.concat('Missing hop: next-hop device interface '+route.next+' is not entered.').join(' → ');
+    const link=data.links.some(l=>{
+      const direct=l.aDevice===current && l.bDevice===peer.device && expandPorts(l.aPort).some(p=>expandPorts(outgoing.name).includes(p)) && expandPorts(l.bPort).some(p=>expandPorts(peer.name).includes(p));
+      const reverse=l.bDevice===current && l.aDevice===peer.device && expandPorts(l.bPort).some(p=>expandPorts(outgoing.name).includes(p)) && expandPorts(l.aPort).some(p=>expandPorts(peer.name).includes(p));
+      return direct||reverse;
+    });
+    if(!link)return path.concat('Missing hop: explicit link from '+current+' '+outgoing.name+' to '+peer.device+' '+peer.name+'.').join(' → ');
+    path.push(route.next);current=peer.device;
+  }
+  return path.concat('Hop limit reached.').join(' → ');
+}
+// Produce IOS VTY restrictions and optional routed ingress filtering with separate platform syntax.
+function buildRoutingPlan(routes,options,data) {
+  const blocks=[], checks=[], byDevice=new Map();
+  routes.forEach((row,i)=>{
+    try {
+      const known=data.devices.find(d=>d.name===row.device);
+      if(known && (known.kind==='host' || (known.kind==='asa')!==(row.platform==='asa')))throw Error('Route syntax does not match the entered device role.');
+      const command=staticRoute(row), key=row.device+' ('+row.platform.toUpperCase()+')';
+      if(!byDevice.has(key))byDevice.set(key,[]);byDevice.get(key).push(command);
+    } catch(e) {throw Error('Route '+(i+1)+': '+e.message);}
+  });
+  byDevice.forEach((commands,device)=>{
+    blocks.push({title:device+' — static routes',text:['configure terminal',...commands,'end'].join('\n')});
+    checks.push([device,device.includes('(ASA)')?'show route':'show ip route','Destination prefix uses the intended next hop; test both forward and return paths.','Ping the next hop, check its connected subnet and add the missing return route.']);
+  });
+  if(options.ssh) {
+    cliName(options.device,'Managed device'); ipv4Number(options.target);
+    const scope=address(options.admin,false);
+    if(scope==='any')throw Error('Choose a restricted admin host or management subnet, not any / 0.0.0.0/0.');
+    if(!/^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/.test(options.domain))throw Error('Enter a DNS domain name without spaces.');
+    if(!['4','15'].includes(options.vtyLast))throw Error('Select the last existing VTY line.');
+    if(data.devices.some(d=>d.name===options.device && ['asa','host'].includes(d.kind)))throw Error('This VTY profile applies only to IOS switches and routers.');
+    blocks.push({title:options.device+' — IOS SSH management',text:['configure terminal','hostname '+options.device,'ip domain-name '+options.domain,'username <ADMIN_USER> privilege 15 secret <ADMIN_SECRET>','crypto key generate rsa modulus 2048','ip ssh version 2','ip access-list standard MGMT_VTY',' permit '+scope,'exit','line vty 0 '+options.vtyLast,' login local',' transport input ssh',' access-class MGMT_VTY in','exit','end'].join('\n')});
+    checks.push([options.device,'show ip ssh\nshow line\nshow running-config\nshow access-lists MGMT_VTY','SSH v2 is enabled; every VTY line has login local, transport input ssh and MGMT_VTY inbound.','Check RSA keys, hostname/domain and VTY range for this image.']);
+    checks.push(['Authorised admin','PC: ssh -l <ADMIN_USER> '+options.target,'The selected admin host / management subnet can authenticate.','Check target IP, management reachability, credentials and MGMT_VTY permit counters.']);
+    checks.push(['Unauthorised host','PC outside '+options.admin+': ssh -l <ADMIN_USER> '+options.target,'SSH is refused / times out from outside the permitted scope.','Check all VTY lines for access-class and confirm the observed source after NAT.']);
+  }
+  if(options.filter) {
+    cliName(options.filterDevice,'Source-filter device');
+    if(!/^[A-Za-z][A-Za-z0-9_./-]*$/.test(options.filterInterface))throw Error('Enter a routed interface or ASA nameif.');
+    const knownDevice=data.devices.find(d=>d.name===options.filterDevice);
+    if(knownDevice && (knownDevice.kind==='host' || (knownDevice.kind==='asa')!==(options.filterPlatform==='asa')))throw Error('Source-filter syntax does not match the entered device role.');
+    const knownPort=data.interfaces.find(p=>p.device===options.filterDevice && p.name.toLowerCase()===options.filterInterface.toLowerCase());
+    if(knownPort && !['svi','transit'].includes(knownPort.mode))throw Error('Source filtering belongs on a routed ingress, not a Layer 2 access or trunk port.');
+    const asa=options.filterPlatform==='asa', src=address(options.filterSource,asa);
+    if(src==='any')throw Error('Source filtering needs a restricted legitimate source prefix / host.');
+    const entries=[];
+    if(options.discover)entries.push('permit udp host 0.0.0.0 eq 68 host 255.255.255.255 eq 67');
+    entries.push('permit ip '+src+' any');
+    const lines=asa?entries.map(e=>'access-list SOURCE_FILTER extended '+e):['ip access-list extended SOURCE_FILTER',...entries.map(e=>' '+e),'exit'];
+    if(asa)lines.push('access-group SOURCE_FILTER in interface '+options.filterInterface);
+    else lines.push('interface '+options.filterInterface,' ip access-group SOURCE_FILTER in','exit');
+    blocks.push({title:options.filterDevice+' — '+(asa?'ASA':'IOS')+' routed source filter (new ingress ACL)',text:['configure terminal',...lines,'end'].join('\n')});
+    checks.push([options.filterDevice,asa?'show access-list SOURCE_FILTER\nshow running-config access-group':'show ip interface '+options.filterInterface+'\nshow ip access-lists SOURCE_FILTER','Selected ingress has SOURCE_FILTER. A legitimate source works; an unexpected source is denied.','Check ingress direction, prefix mask, existing ACL order and DHCP 0.0.0.0 exceptions.']);
+    checks.push(['Source-address paired test','Send the same permitted application packet first from '+options.filterSource+', then from an unexpected source.','Expected source passes this source filter; unexpected source does not. Same-prefix spoofing remains outside this check.','Confirm traffic enters the selected routed interface and examine its ACL match counters.']);
+  }
+  return {blocks,checks};
+}
+// Gather management settings, keeping credentials out of the app and generated examples as placeholders.
+function routingOptions() {
+  return {ssh:get('enableSsh').checked,device:value('manageDevice'),admin:value('adminSource'),target:value('managementTarget'),domain:value('manageDomain'),vtyLast:value('vtyLast'),filter:get('enableSourceFilter').checked,filterDevice:value('filterDevice'),filterPlatform:value('filterPlatform'),filterInterface:value('filterInterface'),filterSource:value('filterSource'),discover:get('filterDiscover').checked};
+}
+// Recompute routes and show both path directions, or the specific missing topology hop.
+function renderRouting() {
+  routingPlan=null;
+  try {
+    routingPlan=buildRoutingPlan(routeEntries,routingOptions(),topology);
+    commandBlocks(get('routingOutputs'),routingPlan.blocks,'routingConfig');get('routingStatus').textContent='Configuration ready. Review entered routes against the existing routing table.';
+    const issues=topologyErrors();
+    if(issues.length)throw Error('Correct topology before tracing paths: '+issues.join(' '));
+    const src=value('pathSource'),dst=value('pathDestination');
+    get('routePaths').innerHTML='<p><strong>Forward:</strong> '+escapeHtml(traceRoutePath(src,dst,topology,routeEntries))+'</p><p><strong>Return:</strong> '+escapeHtml(traceRoutePath(dst,src,topology,routeEntries))+'</p>';
+  } catch(e) {
+    if(!routingPlan){get('routingOutputs').replaceChildren();get('routingStatus').textContent='Cannot generate: '+e.message;}
+    get('routePaths').textContent=e.message;
+  }
+  if(typeof renderVerification==='function')renderVerification();
+}
+get('routeRows').addEventListener('input',event=>{
+  if(event.target.dataset.route!==undefined) {routeEntries[Number(event.target.dataset.route)][event.target.dataset.field]=event.target.value.trim();renderRouting();}
+});
+get('routeRows').addEventListener('change',event=>{
+  if(event.target.dataset.route!==undefined) {routeEntries[Number(event.target.dataset.route)][event.target.dataset.field]=event.target.value.trim();renderRouting();}
+});
+get('routeRows').addEventListener('click',event=>{
+  const button=event.target.closest('[data-remove-route]');if(!button)return;
+  routeEntries.splice(Number(button.dataset.removeRoute),1);renderRouteRows();renderRouting();
+});
+get('addRoute').addEventListener('click',()=>{routeEntries.push({device:'R1',platform:'ios',prefix:'0.0.0.0/0',next:'10.0.0.1',iface:''});renderRouteRows();renderRouting();});
+// Any binding-dependent selection updates the switch CLI, where the controls actually apply.
+get('routingPanel').addEventListener('input',()=>{renderRouting();renderSwitch();});
+get('routingPanel').addEventListener('change',()=>{renderRouting();renderSwitch();});
+get('generateRouting').addEventListener('click',renderRouting);
+addToolTab('routing','Routing & Management');renderRouteRows();renderRouting();renderSwitch();
+
+
+// Inspect the current ACL and its attachment without confusing show commands with new configuration.
+function aclVerificationChecks() {
+  readPolicy();
+  const name=value('acl'),iface=value('iface'),asa=value('platform')==='asa';
+  if(!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(name))throw Error('Invalid ACL name.');
+  if(iface && !/^[A-Za-z][A-Za-z0-9_./-]*$/.test(iface))throw Error('Invalid ACL interface.');
+  const commands=asa?'show access-list '+name+'\nshow running-config access-group':'show ip access-lists '+name+'\nshow ip interface'+(iface?' '+iface:'');
+  const http=evaluatePacket(readPolicy(),{src:value('pathSource'),dst:'203.0.113.10',proto:'tcp',sp:'49152',dp:'80'});
+  return [[asa?'Selected ASA ACL':'Selected IOS ACL',commands,'Confirm ACL '+name+(iface?' on '+iface+' '+value('direction'):' attachment and in/out direction on the intended device interface')+'. Send one test packet and check the first matching entry / hit counter. Device sequence numbers can differ from editor row numbers.','Check interface attachment and direction first, then source/destination/ports and earlier entries. An implicit deny has no explicit permit entry.'],['ACL paired traffic tests','PC: request HTTP from '+value('pathSource')+' to 203.0.113.10. Then send a packet the selected policy denies (choose one with the ACL packet tester).','For this HTTP tuple the editor predicts '+http.action+(http.rule?' at Rule '+http.rule:': implicit deny')+'. When a policy permits HTTP, contrast working HTTP with denied traffic; verify device counters for both.','Confirm routing, return ACLs, NAT and ASA state separately; the packet tester calculates only the selected ACL decision.']];
+}
+// Display feature-specific checks only for successfully generated plans and visibly flag incomplete workflows.
+function renderVerification() {
+  const body=get('verificationRows'); if(!body.dataset.ready)return;
+  const rows=[], notices=[];
+  try {rows.push(...aclVerificationChecks());}catch(e){notices.push('ACL checks unavailable: '+e.message);}
+  if(switchPlan)rows.push(...switchPlan.checks);else notices.push('Switch / DHCP configuration is incomplete; resolve the Switch & DHCP validation message.');
+  if(routingPlan)rows.push(...routingPlan.checks);else notices.push('Routing / management configuration is incomplete; resolve its validation message.');
+  if(relayPlan)rows.push(['Firewall DHCP policies',value('relayPlatform')==='asa'?'show access-list DHCP_TO_SERVER\nshow access-list DHCP_FROM_SERVER\nshow running-config access-group':'show ip access-lists DHCP_TO_SERVER\nshow ip access-lists DHCP_FROM_SERVER\nshow ip interface','Relayed UDP 67 → 67 requests and replies match their direction; direct renewal uses 68 → 67 and the reply 67 → 68.','Capture observed addresses, confirm relay source, check each ACL attachment and the server return route.']);
+  body.replaceChildren();
+  rows.forEach(([device,command,expected,next],index)=> {
+    const row=document.createElement('tr');
+    for(const text of [device,command,expected,next]) {const cell=document.createElement('td');cell.textContent=text;row.append(cell);}
+    const cell=row.children[1];cell.textContent='';
+    const output=document.createElement('textarea');output.readOnly=true;output.value=command;output.rows=Math.min(6,command.split('\n').length+1);output.className='command';output.style.minWidth='270px';output.setAttribute('aria-label',device+' verification '+(index+1));
+    const button=document.createElement('button'),status=document.createElement('span');button.type='button';button.textContent='Copy verification';button.setAttribute('aria-label','Copy '+device+' verification '+(index+1));status.setAttribute('role','status');
+    button.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(output.value);status.textContent=' Copied.';}catch{output.focus();output.select();status.textContent=' Selected. Press Ctrl+C or Command+C.';}});
+    cell.append(output,button,status);body.append(row);
+  });
+  get('verificationStatus').textContent=rows.length+' checks for the current generated features. '+notices.join(' ');
+}
+// Update the checklist after changes to ACLs, packet fields, settings, ordering and directional ACL confirmation.
+document.addEventListener('input',renderVerification);
+document.addEventListener('change',renderVerification);
+get('ruleRows').addEventListener('click',renderVerification);
+get('generateRelayAcl').addEventListener('click',renderVerification);
+get('generateSwitch').addEventListener('click',renderVerification);
+get('generateRouting').addEventListener('click',renderVerification);
+get('verificationRows').dataset.ready='yes';
+addToolTab('verification','Verification');renderVerification();
+
 </script>
 </body>
 </html>

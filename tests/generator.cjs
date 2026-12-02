@@ -242,3 +242,176 @@ assert.equal(fields.subnetPanel.hidden,true);
 assert.equal(fields.aclTab.focused,true);
 assert.equal(fields.output.value,savedOutput);
 console.log('Subnet arithmetic, edge cases, validation, and tab navigation checks passed.');
+
+
+// Extend the simulated DOM for the offline practical workflows and execute their complete initializer.
+const created = [];
+function extendedElement(value = '') {
+  const node = element(value);
+  node.tagName = 'DIV'; node.dataset = {}; node.style = {}; node.children = node.items;
+  node.append = (...items) => { node.items.push(...items); node.children = node.items; };
+  node.replaceChildren = (...items) => { node.items = items; node.children = node.items; };
+  node.insertAdjacentElement = (_position,child) => { created.push(child); };
+  node.closest = () => ({childNodes:[{textContent:node.id || 'value'}]});
+  node.dispatchEvent = () => {};
+  node.click = () => {};
+  return node;
+}
+for (const field of Object.values(fields)) {
+  field.dataset = {}; field.style = {}; field.children = field.items;
+  field.append = (...items) => {field.items.push(...items);field.children = field.items;};
+  field.replaceChildren = (...items) => {field.items = items;field.children = field.items;};
+  field.insertAdjacentElement = (_position,child) => created.push(child);
+  field.closest = () => ({childNodes:[{textContent:field.id}]});
+  field.dispatchEvent = () => {};
+}
+for (const match of html.matchAll(/<(\w+)\b([^>]*\bid="([^"]+)"[^>]*)>/g)) {
+  if (/\bchecked\b/.test(match[2])) fields[match[3]].checked = true;
+  if (/\bdata-named\b/.test(match[2])) fields[match[3]].dataset.named = '';
+}
+const tabContainer = extendedElement();
+context.document.createElement = tag => {const node=extendedElement();node.tagName=tag.toUpperCase();created.push(node);return node;};
+const oldGet = context.document.getElementById;
+context.document.getElementById = id => fields[id] || created.find(node=>node.id===id) || oldGet(id);
+context.document.querySelector = selector => selector === '.tabs' ? tabContainer : null;
+context.document.querySelectorAll = selector => selector === '.namedMenu' ? created.filter(node=>node.className==='namedMenu') : selector === '[data-named]' ? Object.values(fields).filter(node=>Object.hasOwn(node.dataset,'named')) : [];
+context.Event = function(type,options) {this.type=type;Object.assign(this,options);};
+context.confirm = () => true;
+context.setTimeout = () => {};
+context.navigator = {clipboard:{writeText:async()=>{}}};
+// Restore a valid policy after the original validation tests.
+Object.assign(fields.src,{value:'192.168.50.128/26'}); fields.dst.value='10.1.1.1';fields.proto.value='udp';fields.action.value='permit';fields.sp.value='68';fields.dp.value='67';fields.acl.value='CAMPUS_IN';fields.iface.value='';
+vm.runInContext("ruleRows.splice(1); render();",context);
+const extension = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)][1][1];
+vm.runInContext(extension,context);
+// Run an expression in the app context and copy its result out for strict assertions.
+const app = code => JSON.parse(JSON.stringify(vm.runInContext(code,context)));
+const run = code => vm.runInContext(code,context);
+const packet = {src:'192.168.50.130',dst:'10.1.1.1',proto:'udp',sp:'68',dp:'67'};
+const decision = (rules,p=packet) => app('evaluatePacket('+JSON.stringify(rules)+','+JSON.stringify(p)+')');
+const renewal = [{action:'permit',proto:'udp',src:'192.168.50.128/26',dst:'10.1.1.1',sp:'68',dp:'67'}];
+assert.equal(decision(renewal).action,'PERMIT');assert.equal(decision(renewal).rule,1);
+assert.equal(decision(renewal,{...packet,src:'0.0.0.0',dst:'255.255.255.255'}).rule,null);
+const discover = {action:'permit',proto:'udp',src:'0.0.0.0',dst:'255.255.255.255',sp:'68',dp:'67'};
+assert.equal(decision([...renewal,discover],{...packet,src:'0.0.0.0',dst:'255.255.255.255'}).rule,2);
+const networkRule = {action:'permit',proto:'ip',src:'203.0.113.40/29',dst:'any',sp:'invalid ignored',dp:'invalid ignored'};
+for (const src of ['203.0.113.45','203.0.113.46']) for(const proto of ['tcp','udp','icmp']) assert.equal(decision([networkRule],{...packet,src,proto}).action,'PERMIT');
+assert.equal(decision([{...networkRule,src:'203.0.113.46'}],{...packet,src:'203.0.113.45'}).action,'DENY');
+const broadDeny = {...networkRule,action:'deny',src:'any'};
+assert.equal(decision([networkRule,broadDeny],{...packet,src:'203.0.113.45'}).action,'PERMIT');
+assert.equal(decision([broadDeny,networkRule],{...packet,src:'203.0.113.45'}).action,'DENY');
+assert.equal(decision([broadDeny,networkRule],{...packet,src:'203.0.113.45'}).rule,1);
+assert.equal(decision([{...networkRule,src:'198.51.100.0/24'},networkRule],{...packet,src:'203.0.113.45'}).trace.length,2);
+assert.match(decision([{...networkRule,src:'198.51.100.0/24'},networkRule],{...packet,src:'203.0.113.45'}).trace[0],/source address/);
+const ranged={...renewal[0],sp:'60-70',dp:'67-68'};
+assert.equal(decision([ranged]).action,'PERMIT');assert.equal(decision([ranged],{...packet,sp:'71'}).action,'DENY');
+assert.equal(decision([{...networkRule,proto:'icmp',src:'any'}],{...packet,proto:'icmp',sp:'bad',dp:'bad'}).action,'PERMIT');
+for(const bad of [{src:'any'},{dst:'10.1.1.1/24'},{sp:''},{dp:'67-68'},{dp:'65536'},{src:'256.0.0.1'},{proto:'ip'}]) assert.throws(()=>decision(renewal,{...packet,...bad}));
+assert.throws(()=>decision([{...renewal[0],src:''}]));assert.throws(()=>decision([{...renewal[0],dp:'65536'}]));
+fields.packetPreset.value='discover';fields.packetPreset.listeners.change();assert.equal(fields.packetSrc.value,'0.0.0.0');assert.equal(fields.packetDst.value,'255.255.255.255');assert.match(fields.packetResult.textContent,/Implicit deny/);
+fields.packetPreset.value='renew';fields.packetPreset.listeners.change();assert.match(fields.packetResult.textContent,/PERMIT.*Rule 1/);
+fields.packetPreset.value='relay';fields.packetPreset.listeners.change();assert.equal(fields.packetSp.value,'67');assert.equal(fields.packetDp.value,'67');
+fields.packetPreset.value='reply';fields.packetPreset.listeners.change();assert.equal(fields.packetSrc.value,'10.1.1.1');assert.equal(fields.packetSp.value,'67');assert.equal(fields.packetDp.value,'67');
+for(const preset of ['http','https','dns','ssh','icmp']){fields.packetPreset.value=preset;fields.packetPreset.listeners.change();assert.doesNotMatch(fields.packetResult.textContent,/Cannot test/);}
+console.log('Packet acceptance cases, presets, protocol semantics, port ranges, first-match order, traces and invalid-input checks passed.');
+
+run('loadPracticalExample()');
+assert.deepEqual(app('topologyErrors()'),[]);
+assert.match(fields.topologyIssues.innerHTML,/No addressing conflicts/);
+assert.ok(app('namedValues().some(row=>row.label.includes("VLAN 10") && row.value==="192.168.10.192/26")'));
+const data=app('topology');
+const errors = modified => app('topologyErrors('+JSON.stringify(modified)+')');
+const copyData = () => JSON.parse(JSON.stringify(data));
+let bad=copyData();bad.interfaces.push({...bad.interfaces[0],name:'FastEthernet0/3-6'});assert.match(errors(bad).join(' '),/Duplicate interface assignment/);
+bad=copyData();bad.interfaces[3].ip='192.168.11.254';assert.match(errors(bad).join(' '),/outside/);
+for(const key of ['gateway','start','end'])for(const ip of ['192.168.10.192','192.168.10.255']) {bad=copyData();bad.subnets[0][key]=ip;assert.ok(errors(bad).length);}
+bad=copyData();bad.interfaces[1].security='yes';assert.match(errors(bad).join(' '),/client-port security profile/);
+bad=copyData();bad.interfaces[2].ip='10.0.0.1';bad.interfaces[2].subnet='Transit';assert.match(errors(bad).join(' '),/Duplicate interface IP/);
+bad=copyData();bad.subnets.push({...bad.subnets[1],name:'Duplicate transit'});assert.match(errors(bad).join(' '),/Overlapping subnet/);
+assert.deepEqual(app("expandPorts('Gi0/1,Fa0/2-4')"),['gi0/1','fa0/2','fa0/3','fa0/4']);
+assert.throws(()=>run("expandPorts('Fa0/4-1')"));assert.throws(()=>run("parseVlans('10,,20')"));
+// Replacement confirmation must protect populated data.
+context.confirm=()=>false;run("topology.devices[0].name='KEEP';loadPracticalExample()");assert.equal(app('topology.devices[0].name'),'KEEP');
+context.confirm=()=>true;run('loadPracticalExample()');
+console.log('Topology subnet bounds, transit endpoints, overlapping ports, duplicate addresses, named values and replacement confirmation checks passed.');
+
+const baseOptions={accessDevice:'ASW1',mlsDevice:'DSW1',dhcpDevice:'R1',dhcpServer:'10.1.1.1',violation:'restrict',dhcpRate:'',portsecurity:false,sticky:false,snooping:false,portfast:false,bpdu:false,unused:false,dhcp:true,ipsg:false,dai:false};
+const switchBuild = (options=baseOptions,topo=data) => app('buildSwitchPlan('+JSON.stringify(options)+','+JSON.stringify(topo)+')');
+let plan=switchBuild();
+assert.equal(plan.blocks.length,3);assert.equal(plan.warnings.length,0);
+assert.match(plan.blocks[1].text,/ip routing/);assert.match(plan.blocks[1].text,/ip helper-address 10.1.1.1/);
+assert.match(plan.blocks[2].text,/ip dhcp excluded-address 192.168.10.254/);
+assert.match(plan.blocks[2].text,/ip dhcp excluded-address 192.168.10.193/);
+assert.match(plan.blocks[2].text,/network 192.168.10.192 255.255.255.192/);
+assert.match(plan.blocks[2].text,/default-router 192.168.10.254/);
+assert.ok(plan.checks.some(c=>c[0]==='Fresh client'));assert.ok(plan.checks.some(c=>c[0]==='Renewing client'));
+assert.throws(()=>switchBuild({...baseOptions,snooping:true}),/answer which interfaces/);
+const trusted=copyData();trusted.interfaces.filter(p=>p.mode==='trunk').forEach(p=>p.trust='yes');
+const defended={...baseOptions,snooping:true,portsecurity:true,sticky:true,dhcpRate:'15',portfast:true,bpdu:true,unused:true};
+plan=switchBuild(defended,trusted);assert.equal((plan.blocks[0].text.match(/ip dhcp snooping trust/g)||[]).length,1);
+assert.match(plan.blocks[0].text,/ip dhcp snooping limit rate 15/);assert.match(plan.blocks[0].text,/switchport port-security maximum 1/);assert.match(plan.blocks[0].text,/mac-address sticky/);assert.match(plan.blocks[0].text,/spanning-tree bpduguard enable/);
+assert.match(plan.checks.find(c=>c[1].includes('show port-security'))[2],/Security Violation Count/);
+assert.doesNotMatch(plan.blocks[0].text,/^\s+shutdown$/m);
+const multipleTrust=JSON.parse(JSON.stringify(trusted));multipleTrust.interfaces.push({...multipleTrust.interfaces[1],name:'Gi0/2'});
+assert.equal((switchBuild(defended,multipleTrust).blocks[0].text.match(/ip dhcp snooping trust/g)||[]).length,2);
+const unusedData=JSON.parse(JSON.stringify(trusted));unusedData.interfaces.push({...unusedData.interfaces[0],name:'Fa0/5-8',mode:'unused',security:'no'});
+assert.match(switchBuild(defended,unusedData).blocks[0].text,/interface range Fa0\/5-8\n shutdown/);
+assert.throws(()=>switchBuild({...baseOptions,sticky:true}),/Enable port security/);
+assert.throws(()=>switchBuild({...baseOptions,dhcpRate:'10'}),/Enable DHCP snooping/);
+assert.throws(()=>switchBuild({...baseOptions,bpdu:true}),/PortFast/);
+assert.throws(()=>switchBuild({...defended,ipsg:true},trusted),/Review and enter static/);
+fields.bindingReviewed.checked=true;
+plan=switchBuild({...defended,ipsg:true,dai:true},trusted);
+assert.match(plan.blocks[0].text,/ip source binding 0011.2233.4455 vlan 10 192.168.10.193 interface Fa0\/1/);
+assert.match(plan.blocks[0].text,/ip verify source/);assert.match(plan.blocks[0].text,/ip arp inspection vlan 10/);assert.match(plan.blocks[0].text,/permit ip host 192.168.10.193 mac host 0011.2233.4455/);
+const missingStatic=JSON.parse(JSON.stringify(trusted));missingStatic.hosts[1].mac='';assert.throws(()=>switchBuild({...defended,ipsg:true},missingStatic),/Static host/);
+fields.relayConfirmed.checked=false;run('generateRelayAcl()');assert.match(fields.relayStatus.textContent,/Confirm/);
+fields.relayConfirmed.checked=true;run('generateRelayAcl()');assert.match(app('relayPlan.blocks[0].text'),/host 192.168.10.254 eq 67 host 10.1.1.1 eq 67/);assert.match(app('relayPlan.blocks[1].text'),/host 10.1.1.1 eq 67 host 192.168.10.254 eq 67/);
+fields.relayPlatform.value='asa';run('generateRelayAcl()');assert.match(app('relayPlan.blocks[0].text'),/^access-list DHCP_TO_SERVER extended/);
+console.log('Switch roles, VLANs, helper, DHCP reservations, snooping trust gates, multiple uplinks, port defences and static binding controls passed.');
+
+assert.equal(app("staticRoute({device:'R1',platform:'ios',prefix:'192.168.10.192/26',next:'10.0.0.1',iface:''})"),'ip route 192.168.10.192 255.255.255.192 10.0.0.1');
+assert.equal(app("staticRoute({device:'FW1',platform:'asa',prefix:'0.0.0.0/0',next:'10.0.0.1',iface:'inside'})"),'route inside 0.0.0.0 0.0.0.0 10.0.0.1');
+assert.throws(()=>run("staticRoute({device:'FW1',platform:'asa',prefix:'10.0.0.0/24',next:'10.0.0.1',iface:''})"));
+assert.throws(()=>run("staticRoute({device:'R1',platform:'ios',prefix:'10.0.0.1/24',next:'10.0.0.2',iface:''})"));
+assert.match(app("traceRoutePath('192.168.10.194','10.1.1.1',topology,routeEntries)"),/DSW1 → 10.0.0.2 → R1/);
+assert.match(app("traceRoutePath('10.1.1.1','192.168.10.194',topology,routeEntries)"),/R1 → 10.0.0.1 → DSW1/);
+assert.match(app("traceRoutePath('192.168.10.194','10.1.1.1',topology,[])"),/Missing hop: DSW1 has no entered route/);
+const noLink=copyData();noLink.links=[];assert.match(app('traceRoutePath("192.168.10.194","10.1.1.1",'+JSON.stringify(noLink)+',routeEntries)'),/Missing hop: explicit link/);
+const management={ssh:true,device:'DSW1',admin:'192.168.10.193',target:'192.168.10.254',domain:'lab.example',vtyLast:'15',filter:true,filterDevice:'DSW1',filterPlatform:'ios',filterInterface:'Vlan10',filterSource:'192.168.10.192/26',discover:true};
+const routingBuild = options => app('buildRoutingPlan(routeEntries,'+JSON.stringify(options)+',topology)');
+plan=routingBuild(management);assert.match(plan.blocks[2].text,/permit host 192.168.10.193/);assert.match(plan.blocks[2].text,/transport input ssh/);assert.match(plan.blocks[2].text,/<ADMIN_SECRET>/);assert.match(plan.blocks[3].text,/permit ip 192.168.10.192 0.0.0.63 any/);
+assert.match(routingBuild({...management,filterDevice:'FW1',filterPlatform:'asa',filterInterface:'inside'}).blocks[3].text,/extended permit ip 192.168.10.192 255.255.255.192 any/);
+assert.throws(()=>routingBuild({...management,admin:'any'}),/restricted/);assert.throws(()=>routingBuild({...management,filterSource:'0.0.0.0/0'}),/restricted/);
+assert.ok(plan.checks.some(c=>c[0]==='Authorised admin'));assert.ok(plan.checks.some(c=>c[0]==='Unauthorised host'));assert.ok(plan.checks.some(c=>c[0]==='Source-address paired test'));
+run("selectTool('verificationTab')");assert.equal(fields.verificationPanel.hidden,false);assert.equal(fields.aclPanel.hidden,true);
+assert.ok(fields.verificationRows.items.length>=10);assert.match(fields.verificationStatus.textContent,/checks for/);
+assert.doesNotMatch(html,/<(?:script|link|img)\b[^>]*(?:src|href)=["']https?:/i);
+assert.match(html,/color-scheme:light/);assert.match(html,/\.tabs\s*\{[^}]*flex-wrap:wrap/);
+console.log('IOS/ASA routes, forward/return paths, missing hops, SSH restrictions, source-filter masks, verification pairs and offline asset checks passed.');
+
+// Reject inconsistent VLAN/subnet assignments and filtering on known Layer 2 uplinks.
+bad=copyData();bad.interfaces[0].subnet='Server LAN';assert.match(errors(bad).join(' '),/must match/);
+bad=copyData();bad.interfaces[0].mode='invalid';assert.match(errors(bad).join(' '),/valid Assignment/);
+assert.throws(()=>routingBuild({...management,filterInterface:'Gi0/1'}),/routed ingress/);
+console.log('Assignment consistency and routed-ingress validation passed.');
+
+// Exercise settings through their normal event handlers, including the cross-tab switch/checklist update.
+run("loadPracticalExample();topology.interfaces.filter(p=>p.mode==='trunk').forEach(p=>p.trust='yes')");
+for(const id of ['enableSnooping','enablePortSecurity','enableSticky','enablePortfast','enableBpdu','enableIpsg','enableDai','bindingReviewed','enableSsh','enableSourceFilter'])fields[id].checked=true;
+fields.dhcpRate.value='15';fields.switchSource.value='auto';fields.relayPlatform.value='ios';
+fields.routingPanel.listeners.change();
+assert.match(fields.switchStatus.textContent,/Configuration ready/);
+assert.match(app('switchPlan.blocks[0].text'),/ip source binding/);
+assert.match(app('switchPlan.blocks[0].text'),/ip arp inspection filter STATIC_ARP_10 vlan 10/);
+assert.ok(app('routingPlan.checks.some(c=>c[0]==="Unauthorised host")'));
+assert.match(fields.verificationStatus.textContent,/checks for the current/);
+assert.ok(fields.verificationRows.items.length>15);
+// Independent manual mode still excludes known static hosts, and rejects partially trusted endpoint ranges.
+fields.switchSource.value='manual';fields.manualTrustReviewed.checked=true;fields.manualTrustAccess.value='Gi0/1';fields.manualTrustMls.value='Gi0/1';
+const manual=app('standaloneTopology(switchOptions())');assert.ok(manual.hosts.some(h=>h.ip==='192.168.10.193'));
+assert.match(app('buildSwitchPlan(switchOptions(),standaloneTopology(switchOptions())).blocks[2].text'),/excluded-address 192.168.10.193/);
+fields.manualTrustAccess.value='Fa0/2';assert.throws(()=>run('standaloneTopology(switchOptions())'),/Split trusted/);
+assert.throws(()=>routingBuild({...management,filterPlatform:'asa'}),/does not match/);
+assert.ok(app('namedValues(true).every(row=>!row.value.includes("/"))'));
+console.log('Cross-tab feature handlers, static ARP VLAN scope, manual independence and static reservations passed.');
